@@ -70,6 +70,8 @@ namespace VS_QuickNavigation
 			var shell = await Common.Instance.GetServiceAsyncAs<SVsShell, IVsShell>();
 			var solution = await Common.Instance.GetServiceAsyncAs<SVsSolution, IVsSolution2>();
 
+			Utils.CTagsGenerator.CTagsTask.CreateInstance();
+
 			// Switches to the UI thread in order to consume some services used in command initialization
 			await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
@@ -80,7 +82,6 @@ namespace VS_QuickNavigation
 
 			Common.Instance.Settings.LoadSettingsFromStorage();
 
-			Utils.CTagsGenerator.CTagsTask.CreateInstance();
 			Common.Instance.SolutionWatcher = new SolutionWatcher();
 
 			QuickFileCommand.Initialize(this);
