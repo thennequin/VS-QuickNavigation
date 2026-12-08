@@ -45,13 +45,19 @@ namespace VS_QuickNavigation
 
 		private void GotoCurrentWord(object sender, EventArgs e)
 		{
+			EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
+			if (activeDoc == null)
+				return;
+
 			string sCurrentWord = CommonUtils.GetCurrentWord();
+			if (string.IsNullOrWhiteSpace(sCurrentWord))
+				return;
+
 			int iCurrentLine = CommonUtils.GetCurrentLine();
-			string sCurrentFile = Common.Instance.DTE2.ActiveDocument.FullName.ToLower();
 
 			Data.SymbolData originSymbol = null;
 			//Search in local file
-			IEnumerable<Data.SymbolData> documentSymbols = CTagsGenerator.GeneratorFromDocument(Common.Instance.DTE2.ActiveDocument);
+			IEnumerable<Data.SymbolData> documentSymbols = CTagsGenerator.GeneratorFromDocument(activeDoc);
 
 			IEnumerable<Data.SymbolData> solutionSymbols = Common.Instance.SolutionWatcher.Files
 									.AsParallel()
@@ -60,7 +66,7 @@ namespace VS_QuickNavigation
 
 			if (documentSymbols != null)
 			{
-				originSymbol = documentSymbols.Where(s => s.StartLine == iCurrentLine && CommonUtils.IsLastWord(s.Symbol,sCurrentWord)).OrderBy(s => s.Type).FirstOrDefault();
+				originSymbol = documentSymbols.Where(s => s.StartLine == iCurrentLine && CommonUtils.IsLastWord(s.Symbol, sCurrentWord)).OrderBy(s => s.Type).FirstOrDefault();
 			}
 
 			if (originSymbol == null)
@@ -69,6 +75,9 @@ namespace VS_QuickNavigation
 			}
 
 			QuickReferencesToolWindow oWindow = QuickReferencesToolWindow.GetInstance();
+			if (oWindow == null)
+				return;
+
 			if (originSymbol != null)
 			{
 				oWindow.SearchReferences(originSymbol);

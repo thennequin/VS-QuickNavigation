@@ -30,14 +30,14 @@ namespace VS_QuickNavigation.Utils
 		}
 	}
 
-	public struct WordRef
+	public class WordRef
 	{
 		public int Line { get; set; }
 		public int Offset { get; set; }
-        public int Length { get; set; }
-        public String LineString { get; set; }
+		public int Length { get; set; }
+		public String LineString { get; set; }
 
-        TextBlock oLineFormatted;
+		TextBlock oLineFormatted;
 		public TextBlock LineFormatted
 		{
 			get
@@ -46,26 +46,30 @@ namespace VS_QuickNavigation.Utils
 				{
 					oLineFormatted = new TextBlock();
 
-					string sTrimLineString = LineString.TrimStart(' ', '\t');
-					int iOffset = LineString.Length - sTrimLineString.Length;
+					string sLine = LineString ?? string.Empty;
+					string sTrimLineString = sLine.TrimStart(' ', '\t');
+					int iTrimOffset = sLine.Length - sTrimLineString.Length;
+					int iStart = Math.Max(0, Offset - iTrimOffset);
+					int iLen = Math.Max(0, Math.Min(Length, sTrimLineString.Length - iStart));
 
-					if (Offset > 0)
+					if (iStart > 0)
 					{
-						Run oRun = new Run(sTrimLineString.Substring(0, Offset - iOffset));
+						Run oRun = new Run(sTrimLineString.Substring(0, iStart));
 						oRun.Tag = "N";
 						oLineFormatted.Inlines.Add(oRun);
 					}
 
+					if (iLen > 0)
 					{
-						Run oRun = new Run(sTrimLineString.Substring(Offset - iOffset, Length));
+						Run oRun = new Run(sTrimLineString.Substring(iStart, iLen));
 						oRun.Tag = "NHL";
 						oRun.FontWeight = System.Windows.FontWeights.Bold;
 						oLineFormatted.Inlines.Add(oRun);
 					}
 
-					if ((Offset + Length) < LineString.Length)
+					if ((iStart + iLen) < sTrimLineString.Length)
 					{
-						Run oRun = new Run(sTrimLineString.Substring(Offset - iOffset + Length));
+						Run oRun = new Run(sTrimLineString.Substring(iStart + iLen));
 						oRun.Tag = "N";
 						oLineFormatted.Inlines.Add(oRun);
 					}
@@ -104,11 +108,14 @@ namespace VS_QuickNavigation.Utils
 		}
 		public static bool IsWordCharacter(char c)
 		{
-			return (c == '_') || char.IsLetterOrDigit(c) || (c == '_');
+			return (c == '_') || char.IsLetterOrDigit(c);
 		}
 
 		public static string GetWord(string sLine, int iPos)
 		{
+			if (string.IsNullOrEmpty(sLine) || iPos < 0 || iPos > sLine.Length)
+				return string.Empty;
+
 			int iMaxEnd = sLine.Length - 1;
 			int iStart = iPos;
 			int iEnd = iPos;
@@ -123,107 +130,114 @@ namespace VS_QuickNavigation.Utils
 
 		public static bool ContainsWord(string sString, string sWord)
 		{
-			int iPos = sString.IndexOf(sWord);
-			if(iPos != -1)
+			if (string.IsNullOrEmpty(sString) || string.IsNullOrEmpty(sWord))
+				return false;
+
+			int iSearchStart = 0;
+			int iPos;
+			while ((iPos = sString.IndexOf(sWord, iSearchStart, StringComparison.Ordinal)) != -1)
 			{
-				if (iPos > 0 && IsWordCharacter(sString[iPos - 1]))
-					return false;
-
+				bool bStartOk = iPos == 0 || !IsWordCharacter(sString[iPos - 1]);
 				int iEndPos = iPos + sWord.Length;
-				if (iEndPos < (sString.Length) && IsWordCharacter(sString[iEndPos]))
-					return false;
+				bool bEndOk = iEndPos >= sString.Length || !IsWordCharacter(sString[iEndPos]);
 
-				return true;
+				if (bStartOk && bEndOk)
+					return true;
+
+				iSearchStart = iPos + 1;
 			}
 			return false;
 		}
 
 		public static bool IsLastWord(string sString, string sWord)
 		{
-			int iPos = sString.IndexOf(sWord);
-			if (iPos != -1)
-			{
-				if (iPos != (sString.Length - sWord.Length))
-					return false;
+			if (string.IsNullOrEmpty(sString) || string.IsNullOrEmpty(sWord))
+				return false;
 
-				if (iPos > 0 && IsWordCharacter(sString[iPos - 1]))
-					return false;
+			if (!sString.EndsWith(sWord, StringComparison.Ordinal))
+				return false;
 
-				return true;
-			}
-			return false;
+			int iPos = sString.Length - sWord.Length;
+			if (iPos > 0 && IsWordCharacter(sString[iPos - 1]))
+				return false;
+
+			return true;
 		}
 
 		public static IEnumerable<WordRef> FindWord(string[] sLines, string sWord)
 		{
+			if (sLines == null || string.IsNullOrEmpty(sWord))
+				yield break;
+
 			for (int iLine = 0; iLine < sLines.Length; ++iLine)
 			{
-				int iStartOffset = 0;
-				string sLine = sLines[iLine];
-				//sLine.Replace("\r", "");
-				string sFullLine = sLine;
+				string sFullLine = sLines[iLine];
+				if (string.IsNullOrEmpty(sFullLine))
+					continue;
 
+				int iSearchStart = 0;
 				int iPos;
-				while ((iPos = sLine.IndexOf(sWord)) != -1)
+				while ((iPos = sFullLine.IndexOf(sWord, iSearchStart, StringComparison.Ordinal)) != -1)
 				{
 					bool bOk = true;
-					if (iPos > 0 && IsWordCharacter(sLine[iPos - 1]))
+					if (iPos > 0 && IsWordCharacter(sFullLine[iPos - 1]))
 						bOk = false;
 
-					if (iPos > 0 && IsWordCharacter(sLine[iPos - 1]))
+					int iEndPos = iPos + sWord.Length;
+					if (iEndPos < sFullLine.Length && IsWordCharacter(sFullLine[iEndPos]))
 						bOk = false;
 
 					if (bOk)
 					{
-						yield return new WordRef { Line = iLine + 1, Offset = iStartOffset + iPos, Length = sWord.Length, LineString = sFullLine };
+						yield return new WordRef { Line = iLine + 1, Offset = iPos, Length = sWord.Length, LineString = sFullLine };
 					}
 
-					int iOffset = iPos + sWord.Length;
-					iStartOffset += iOffset;
-					sLine = sLine.Substring(iOffset);
+					iSearchStart = iEndPos;
 				}
 			}
 		}
 
 		public static IEnumerable<WordRef> FindLastWord(string[] sLines, string sWord)
 		{
+			if (sLines == null || string.IsNullOrEmpty(sWord))
+				yield break;
+
+			int iWordLen = sWord.Length;
 			for (int iLine = 0; iLine < sLines.Length; ++iLine)
 			{
-				int iStartOffset = 0;
-				string sLine = sLines[iLine];
-				//sLine.Replace("\r", "");
-				string sFullLine = sLine;
-				int iWordLen = sWord.Length;
+				string sFullLine = sLines[iLine];
+				if (string.IsNullOrEmpty(sFullLine))
+					continue;
 
+				int iSearchStart = 0;
 				int iPos;
-				while ((iPos = sLine.IndexOf(sWord)) != -1)
+				while ((iPos = sFullLine.IndexOf(sWord, iSearchStart, StringComparison.Ordinal)) != -1)
 				{
 					bool bOk = true;
-					if (iPos > 0 && IsWordCharacter(sLine[iPos - 1]))
+					if (iPos > 0 && IsWordCharacter(sFullLine[iPos - 1]))
 						bOk = false;
 
-					if ((iPos + iWordLen) < sLine.Length &&
-						(IsWordCharacter(sLine[iPos + iWordLen]) || !IsFinalCharacter(sLine[iPos + iWordLen])))
+					int iEndPos = iPos + iWordLen;
+					if (iEndPos < sFullLine.Length &&
+						(IsWordCharacter(sFullLine[iEndPos]) || !IsFinalCharacter(sFullLine[iEndPos])))
 						bOk = false;
 
 					if (bOk)
 					{
-						yield return new WordRef { Line = iLine + 1, Offset = iStartOffset + iPos, Length = sWord.Length, LineString = sFullLine };
+						yield return new WordRef { Line = iLine + 1, Offset = iPos, Length = iWordLen, LineString = sFullLine };
 					}
 
-					int iOffset = iPos + sWord.Length;
-					iStartOffset += iOffset;
-					sLine = sLine.Substring(iOffset);
+					iSearchStart = iEndPos;
 				}
 			}
 		}
 
 		public static int GetCurrentLine()
 		{
-			EnvDTE.Document activeDoc = Common.Instance.DTE2.ActiveDocument;
+			EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
 			if (activeDoc != null)
 			{
-				EnvDTE.TextDocument textDoc = (EnvDTE.TextDocument)Common.Instance.DTE2.ActiveDocument.Object("TextDocument");
+				EnvDTE.TextDocument textDoc = activeDoc.Object("TextDocument") as EnvDTE.TextDocument;
 				if (textDoc != null && textDoc.Selection != null && textDoc.Selection.ActivePoint != null)
 				{
 					return textDoc.Selection.ActivePoint.Line;
@@ -234,13 +248,13 @@ namespace VS_QuickNavigation.Utils
 
 		public static string GetCurrentWord()
 		{
-			EnvDTE.Document activeDoc = Common.Instance.DTE2.ActiveDocument;
+			EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
 			if (activeDoc != null)
 			{
-				EnvDTE.TextDocument textDoc = (EnvDTE.TextDocument)Common.Instance.DTE2.ActiveDocument.Object("TextDocument");
+				EnvDTE.TextDocument textDoc = activeDoc.Object("TextDocument") as EnvDTE.TextDocument;
 				if (textDoc != null && textDoc.Selection != null && textDoc.Selection.ActivePoint != null)
 				{
-					if (textDoc.Selection.ActivePoint.Line > 0 )
+					if (textDoc.Selection.ActivePoint.Line > 0)
 					{
 						string sLine = textDoc.StartPoint.CreateEditPoint().GetLines(textDoc.Selection.ActivePoint.Line, textDoc.Selection.ActivePoint.Line + 1);
 						return GetWord(sLine, textDoc.Selection.ActivePoint.LineCharOffset - 1);
@@ -252,15 +266,16 @@ namespace VS_QuickNavigation.Utils
 
 		public static bool GotoLine(string sFilePath, int iLine)
 		{
-			if (sFilePath != null)
+			if (!string.IsNullOrEmpty(sFilePath) && Common.Instance.DTE2 != null)
 			{
 				EnvDTE.Window window = Common.Instance.DTE2.ItemOperations.OpenFile(sFilePath, EnvDTEEmbed.Constants.vsViewKindTextView);
 				if (null != window)
 				{
 					window.Activate();
-					if (window.Document != null)
+					EnvDTE.TextSelection selection = window.Document?.Selection as EnvDTE.TextSelection;
+					if (selection != null)
 					{
-						((EnvDTE.TextSelection)window.Document.Selection).GotoLine(iLine);
+						selection.GotoLine(iLine);
 						return true;
 					}
 				}
@@ -272,7 +287,22 @@ namespace VS_QuickNavigation.Utils
 		{
 			if (symbol != null)
 			{
-				GotoLine(symbol.AssociatedFile.Path, symbol.StartLine);
+				if (symbol.AssociatedFile != null)
+				{
+					return GotoLine(symbol.AssociatedFile.Path, symbol.StartLine);
+				}
+
+				EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
+				if (activeDoc != null)
+				{
+					activeDoc.Activate();
+					EnvDTE.TextSelection selection = activeDoc.Selection as EnvDTE.TextSelection;
+					if (selection != null)
+					{
+						selection.GotoLine(symbol.StartLine);
+						return true;
+					}
+				}
 			}
 			return false;
 		}
@@ -313,6 +343,15 @@ namespace VS_QuickNavigation.Utils
 				GetWindowRect(oTextViewCurrent.GetWindowHandle(), ref oViewRect);
 
 				oPoint = new System.Windows.Point(oViewRect.Left + pts[0].x, oViewRect.Top + pts[0].y);
+				var mainWindow = System.Windows.Application.Current?.MainWindow;
+				if (mainWindow != null)
+				{
+					var source = System.Windows.PresentationSource.FromVisual(mainWindow);
+					if (source?.CompositionTarget != null)
+					{
+						oPoint = source.CompositionTarget.TransformFromDevice.Transform(oPoint);
+					}
+				}
 				return true;
 			}
 

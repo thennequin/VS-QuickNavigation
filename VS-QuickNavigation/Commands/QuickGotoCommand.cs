@@ -86,28 +86,31 @@ namespace VS_QuickNavigation
 
 		private void GotoCurrentWord(object sender, EventArgs e)
 		{
+			EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
+			if (activeDoc == null)
+				return;
+
 			string sCurrentWord = CommonUtils.GetCurrentWord();
 
 			if (string.IsNullOrWhiteSpace(sCurrentWord))
 				return;
 
 			int iCurrentLine = CommonUtils.GetCurrentLine();
-			string sCurrentFile = Common.Instance.DTE2.ActiveDocument.FullName.ToLower();
+			string sCurrentFile = (activeDoc.FullName ?? string.Empty).ToLowerInvariant();
 
 			Data.SymbolData originSymbol = null;
-			IEnumerable<Data.SymbolData> symbols = null;
+			List<Data.SymbolData> symbols = null;
 			//Search in local file
-			IEnumerable<Data.SymbolData> documentSymbols = CTagsGenerator.GeneratorFromDocument(Common.Instance.DTE2.ActiveDocument);
+			List<Data.SymbolData> documentSymbols = CTagsGenerator.GeneratorFromDocument(activeDoc)?.ToList();
 
-			IEnumerable<Data.SymbolData> solutionSymbols = Common.Instance.SolutionWatcher.Files
-									.AsParallel()
-									.Where(file => file != null && file.Symbols != null)
-									.SelectMany(file => file.Symbols)
-									;
+			List<Data.SymbolData> solutionSymbols = Common.Instance.SolutionWatcher.Files
+				.Where(file => file != null && file.Symbols != null)
+				.SelectMany(file => file.Symbols)
+				.ToList();
 
 			if (documentSymbols != null)
 			{
-				originSymbol = documentSymbols.Where(s => s.StartLine == iCurrentLine && CommonUtils.IsLastWord(s.Symbol, sCurrentWord)).FirstOrDefault();
+				originSymbol = documentSymbols.FirstOrDefault(s => s.StartLine == iCurrentLine && CommonUtils.IsLastWord(s.Symbol, sCurrentWord));
 			}
 
 			if (originSymbol != null)
@@ -115,31 +118,35 @@ namespace VS_QuickNavigation
 				if (originSymbol.Type == Data.ESymbolType.Method)
 				{
 					//Search prototype
-					symbols = solutionSymbols.Where(s => s.Type == Data.ESymbolType.MethodPrototype && s.ScopePretty == originSymbol.ScopePretty && s.Symbol == originSymbol.Symbol);
+					symbols = solutionSymbols.Where(s => s.Type == Data.ESymbolType.MethodPrototype && s.ScopePretty == originSymbol.ScopePretty && s.Symbol == originSymbol.Symbol).ToList();
 				}
 				else if (originSymbol.Type == Data.ESymbolType.MethodPrototype)
 				{
 					//Search method
-					symbols = solutionSymbols.Where(s => s.Type == Data.ESymbolType.Method && s.ScopePretty == originSymbol.ScopePretty && s.Symbol == originSymbol.Symbol);
+					symbols = solutionSymbols.Where(s => s.Type == Data.ESymbolType.Method && s.ScopePretty == originSymbol.ScopePretty && s.Symbol == originSymbol.Symbol).ToList();
 				}
 			}
 
 			// Search in symbols of current document
-			if ((symbols == null || symbols.Any() == false) && documentSymbols != null)
+			if ((symbols == null || symbols.Count == 0) && documentSymbols != null)
 			{
-				IEnumerable<Data.SymbolData> filtered = documentSymbols.Where(s => s.StartLine < iCurrentLine && CommonUtils.IsLastWord(s.Symbol, sCurrentWord));
-				symbols = filtered.OrderBy(s => s.Type);
+				symbols = documentSymbols
+					.Where(s => s.StartLine < iCurrentLine && CommonUtils.IsLastWord(s.Symbol, sCurrentWord))
+					.OrderBy(s => s.Type)
+					.ToList();
 			}
 
 			// Search in solution
-			if (symbols == null || symbols.Any() == false)
+			if (symbols == null || symbols.Count == 0)
 			{
-				IEnumerable<Data.SymbolData> filtered = solutionSymbols
-					.Where(s => CommonUtils.ContainsWord(s.Symbol, sCurrentWord) && (s.StartLine != iCurrentLine || s.AssociatedFile.Path.ToLower() != sCurrentFile));
-				symbols = filtered.OrderBy(s => s.Type);
+				symbols = solutionSymbols
+					.Where(s => CommonUtils.ContainsWord(s.Symbol, sCurrentWord) &&
+						(s.StartLine != iCurrentLine || s.AssociatedFile == null || !string.Equals(s.AssociatedFile.Path, sCurrentFile, StringComparison.OrdinalIgnoreCase)))
+					.OrderBy(s => s.Type)
+					.ToList();
 			}
 
-			if (symbols != null && symbols.Any())
+			if (symbols != null && symbols.Count > 0)
 			{
 				Data.SymbolData oClassSymbol = (originSymbol != null && originSymbol.Type.IsContainer()) ? originSymbol : symbols.FirstOrDefault(s => s.Type == Data.ESymbolType.Class);
 				List<Data.SymbolData> lBaseClasses = new List<Data.SymbolData>();
@@ -165,9 +172,9 @@ namespace VS_QuickNavigation
 					lInheritedClasses.AddRange(inheritsClass);
 				}
 
-				if (symbols.Count() == 1 && lBaseClasses.Count == 0 && lInheritedClasses.Count == 0)
+				if (symbols.Count == 1 && lBaseClasses.Count == 0 && lInheritedClasses.Count == 0)
 				{
-					CommonUtils.GotoSymbol(symbols.First());
+					CommonUtils.GotoSymbol(symbols[0]);
 				}
 				else
 				{
@@ -189,7 +196,7 @@ namespace VS_QuickNavigation
 							oItem.Click += GotoMenuItem_Click;
 							m_oContextMenu.Items.Add(oItem);
 							++iCurrent;
-							if (iCurrent > 25)
+							if (iCurrent >= 25)
 							{
 								m_oContextMenu.Items.Add("...");
 								break;
