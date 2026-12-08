@@ -18,6 +18,14 @@ namespace VS_QuickNavigation.Data
 		{
 			Path = file ?? string.Empty;
 			File = string.IsNullOrEmpty(Path) ? string.Empty : System.IO.Path.GetFileName(Path);
+			try
+			{
+				Extension = string.IsNullOrEmpty(File) ? string.Empty : System.IO.Path.GetExtension(File);
+			}
+			catch (ArgumentException)
+			{
+				Extension = string.Empty;
+			}
 			if (null != project)
 			{
 				Projects.Add(project);
@@ -42,6 +50,7 @@ namespace VS_QuickNavigation.Data
 			}
 		}
 		public string File { get; private set; }
+		public string Extension { get; private set; }
 		public string Path { get; private set; }
 
 		//Projects
