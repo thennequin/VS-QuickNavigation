@@ -41,21 +41,6 @@ namespace VS_QuickNavigation.Utils
 			}
 		}
 
-		private static bool ValidateRemoteCertificate(object sender, System.Security.Cryptography.X509Certificates.X509Certificate cert, System.Security.Cryptography.X509Certificates.X509Chain chain, System.Net.Security.SslPolicyErrors error)
-		{
-			// If the certificate is a valid, signed certificate, return true.
-			if (error == System.Net.Security.SslPolicyErrors.None)
-			{
-				return true;
-			}
-
-			Console.WriteLine("X509Certificate [{0}] Policy Error: '{1}'",
-				cert.Subject,
-				error.ToString());
-
-			return false;
-		}
-
 		public static List<GithubRelease> RetieveGithubCTagsReleases()
 		{
 			List<GithubRelease> lCTagsReleases = null;
@@ -63,12 +48,7 @@ namespace VS_QuickNavigation.Utils
 			{
 				string sJson = null;
 
-				System.Net.ServicePointManager.ServerCertificateValidationCallback += ValidateRemoteCertificate;
-				System.Net.ServicePointManager.SecurityProtocol =
-						System.Net.SecurityProtocolType.Ssl3
-						| System.Net.SecurityProtocolType.Tls
-						| System.Net.SecurityProtocolType.Tls11
-						| System.Net.SecurityProtocolType.Tls12;
+				System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
 
 				using (System.Net.WebClient oWebClient = new System.Net.WebClient())
 				{
@@ -81,7 +61,7 @@ namespace VS_QuickNavigation.Utils
 					lCTagsReleases = sJson.FromJson<List<GithubRelease>>();
 				}
 			}
-			catch(Exception) {};
+			catch (Exception) { }
 
 			return lCTagsReleases;
 		}
@@ -119,12 +99,15 @@ namespace VS_QuickNavigation.Utils
 					GithubReleaseAsset oAsset = oRelease.assets.FirstOrDefault(asset => asset != null && oRegex.IsMatch(asset.name));
 					if (oAsset != null)
 					{
+						string sZipPath = null;
 						try
 						{
-							System.Net.WebClient oWebClient = new System.Net.WebClient();
-							oWebClient.Headers.Add("user-agent", "VisualStudio");
-							string sZipPath = System.IO.Path.GetTempFileName();
-							oWebClient.DownloadFile(oAsset.browser_download_url, sZipPath);
+							sZipPath = System.IO.Path.GetTempFileName();
+							using (System.Net.WebClient oWebClient = new System.Net.WebClient())
+							{
+								oWebClient.Headers.Add("user-agent", "VisualStudio");
+								oWebClient.DownloadFile(oAsset.browser_download_url, sZipPath);
+							}
 
 							bool bFound = false;
 							using (System.IO.FileStream oFileStream = new FileStream(sZipPath, FileMode.Open))
@@ -143,23 +126,33 @@ namespace VS_QuickNavigation.Utils
 								}
 							}
 
-							System.IO.File.Delete(sZipPath);
 							return bFound;
 						}
 						catch { }
+						finally
+						{
+							if (!string.IsNullOrEmpty(sZipPath) && System.IO.File.Exists(sZipPath))
+							{
+								try { System.IO.File.Delete(sZipPath); } catch { }
+							}
+						}
 					}
 				}
 			}
 			return false;
 		}
 
-		static string GetTempFile()
+		static string GetTempFile(string ext)
 		{
-			//System.IO.Path.GetTempPath() + Guid.NewGuid().ToString() + ".db";
+			string normalizedExt = string.Empty;
+			if (!string.IsNullOrEmpty(ext))
+			{
+				normalizedExt = ext.StartsWith(".") ? ext : "." + ext;
+			}
 #if DEBUG
-			return Common.Instance.DataFolder + "\\temp-" + Guid.NewGuid().ToString() + ".db";
+			return Path.Combine(Common.Instance.DataFolder, "temp-" + Guid.NewGuid().ToString("N") + normalizedExt);
 #else
-			return System.IO.Path.GetTempFileName();
+			return Path.Combine(Path.GetTempPath(), "vsqn-" + Guid.NewGuid().ToString("N") + normalizedExt);
 #endif
 		}
 
@@ -167,13 +160,13 @@ namespace VS_QuickNavigation.Utils
 		{
 			if (null != document)
 			{
-				if (document.Saved)
+				if (document.Saved && !string.IsNullOrEmpty(document.FullName) && System.IO.File.Exists(document.FullName))
 				{
 					return GeneratorFromFile(document.FullName);
 				}
 				else
 				{
-					EnvDTE.TextDocument doc = (EnvDTE.TextDocument)Common.Instance.DTE2.ActiveDocument.Object("TextDocument");
+					EnvDTE.TextDocument doc = document.Object("TextDocument") as EnvDTE.TextDocument;
 					if (doc != null)
 					{
 						string fileContent = doc.StartPoint.CreateEditPoint().GetText(doc.EndPoint);
@@ -187,14 +180,19 @@ namespace VS_QuickNavigation.Utils
 
 		static public IEnumerable<SymbolData> GeneratorFromString(string fileContent, string ext)
 		{
-			string filePath = GetTempFile() + "." + ext;
-			File.WriteAllText(filePath, fileContent);
-
-			IEnumerable<SymbolData> results = GeneratorFromFile(filePath);
-
-			System.IO.File.Delete(filePath);
-
-			return results;
+			string filePath = GetTempFile(ext);
+			try
+			{
+				File.WriteAllText(filePath, fileContent);
+				return GeneratorFromFile(filePath);
+			}
+			finally
+			{
+				if (System.IO.File.Exists(filePath))
+				{
+					try { System.IO.File.Delete(filePath); } catch { }
+				}
+			}
 		}
 
 		static public IEnumerable<SymbolData> GeneratorFromFile(string filePath)
@@ -202,55 +200,93 @@ namespace VS_QuickNavigation.Utils
 			return GeneratorFromFiles(CommonUtils.ToArray<string>(filePath));
 		}
 
+		static void UpdateStatusBar(Action<EnvDTE.StatusBar> action)
+		{
+			var dispatcher = System.Windows.Application.Current?.Dispatcher;
+			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+			{
+				dispatcher.BeginInvoke(new Action(() =>
+				{
+					try
+					{
+						EnvDTE.StatusBar sbar = Common.Instance.DTE2?.StatusBar;
+						if (sbar != null)
+						{
+							action(sbar);
+						}
+					}
+					catch (Exception) { }
+				}));
+			}
+		}
+
 		static public IEnumerable<SymbolData> GeneratorFromFilesWithProgress(IEnumerable<string> filePaths, CancellationTokenSource oCancellationToken)
 		{
-			EnvDTE.StatusBar sbar = Common.Instance.DTE2.StatusBar;
-			sbar.Progress(true, "QuickNavigation Scan solution ...", 0, 1);
-			sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-
-			Stopwatch oSW = Stopwatch.StartNew();
-			IEnumerable<SymbolData> lSymbols = GeneratorFromFiles(filePaths, (iCurrent, iCount) =>
+			UpdateStatusBar(sbar =>
 			{
-				if (iCurrent == 1 || iCurrent == iCount || oSW.ElapsedMilliseconds > 250)
+				sbar.Progress(true, "QuickNavigation Scan solution ...", 0, 1);
+				sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
+			});
+
+			try
+			{
+				Stopwatch oSW = Stopwatch.StartNew();
+				IEnumerable<SymbolData> lSymbols = GeneratorFromFiles(filePaths, (iCurrent, iCount) =>
 				{
-					oSW.Restart();
-					sbar.Progress(true, "QuickNavigation Scan solution " + iCurrent + "/" + iCount, iCurrent, iCount);
-				}
-			}, oCancellationToken);
+					if (iCurrent == 1 || iCurrent == iCount || oSW.ElapsedMilliseconds > 250)
+					{
+						oSW.Restart();
+						int current = iCurrent;
+						int count = iCount;
+						UpdateStatusBar(sbar => sbar.Progress(true, "QuickNavigation Scan solution " + current + "/" + count, current, count));
+					}
+				}, oCancellationToken);
 
-			sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-			sbar.Progress(false);
-
-			return lSymbols;
+				return lSymbols;
+			}
+			finally
+			{
+				UpdateStatusBar(sbar =>
+				{
+					sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
+					sbar.Progress(false);
+				});
+			}
 		}
 
 		static public IEnumerable<SymbolData> GeneratorFromFiles(IEnumerable<string> filePaths, Action<int, int> progressAction = null, CancellationTokenSource oCancellationToken = null)
 		{
-			FutureList<System.Collections.Generic.IEnumerable<Data.SymbolData>> oFutures = CTagsTask.GetInstance().AddFiles(filePaths);
-			if (progressAction != null)
+			CTagsTask task = CTagsTask.GetInstance();
+			if (task == null || filePaths == null)
+			{
+				return Enumerable.Empty<SymbolData>();
+			}
+
+			using (FutureList<IEnumerable<SymbolData>> oFutures = task.AddFiles(filePaths))
 			{
 				int iFileCount = oFutures.Count();
-				while (oFutures.IsCompleted == false && (oCancellationToken == null || oCancellationToken.IsCancellationRequested == false))
+				CancellationToken token = oCancellationToken != null ? oCancellationToken.Token : CancellationToken.None;
+
+				while (!oFutures.IsCompleted && !token.IsCancellationRequested)
 				{
-					oFutures.WaitAny();
+					if (!oFutures.WaitAny(token))
+					{
+						break;
+					}
 
-					progressAction(oFutures.Completed, iFileCount);
+					if (progressAction != null)
+					{
+						progressAction(oFutures.Completed, iFileCount);
+					}
 				}
-			}
-			else
-			{
-				while (oFutures.IsCompleted == false && (oCancellationToken == null || oCancellationToken.IsCancellationRequested == false))
+
+				if (token.IsCancellationRequested)
 				{
-					oFutures.WaitAny();
+					task.Cancels(oFutures);
 				}
-			}
 
-			if (oCancellationToken != null && oCancellationToken.IsCancellationRequested)
-			{
-				CTagsTask.GetInstance().Cancels(oFutures);
+				return oFutures.Where(f => f.Result != null).SelectMany(f => f.Result).ToList();
 			}
-
-			return oFutures.SelectMany(f => f.Result);
 		}
 
 		public class CTagsTask : IDisposable
@@ -317,8 +353,9 @@ namespace VS_QuickNavigation.Utils
 			CancellationTokenSource m_oCancellationToken;
 			Semaphore m_oSemaphore;
 			List<Thread> m_lThreads;
+			int m_iActiveWorkers;
 
-			int m_iThreadCount = Environment.ProcessorCount;
+			int m_iThreadCount = Math.Max(1, Math.Min(Environment.ProcessorCount, 8));
 			public int ThreadCount
 			{
 				get
@@ -336,6 +373,10 @@ namespace VS_QuickNavigation.Utils
 
 			static public void CreateInstance()
 			{
+				if (s_oInstance != null)
+				{
+					s_oInstance.Dispose();
+				}
 				s_oInstance = new CTagsTask();
 			}
 
@@ -355,12 +396,33 @@ namespace VS_QuickNavigation.Utils
 			void StartThreads()
 			{
 				StopThreads();
+				if (!CTagsPresent)
+				{
+					Debug.WriteLine("CTags executable not found at: " + GetCTagsPath());
+					return;
+				}
 				m_oCancellationToken = new CancellationTokenSource();
 				for (int i = 0; i < ThreadCount; ++i)
 				{
-					System.Threading.Thread oThread = new System.Threading.Thread(new ThreadStart(TaskCTagsInteractive));
+					Thread oThread = new Thread(new ThreadStart(TaskCTagsInteractive));
+					oThread.IsBackground = true;
+					oThread.Name = "CTagsWorker-" + i;
 					oThread.Start();
 					m_lThreads.Add(oThread);
+				}
+			}
+
+			void CompleteAllPendingWithEmpty()
+			{
+				List<File> pending;
+				lock (m_sFilesToParse)
+				{
+					pending = new List<File>(m_sFilesToParse);
+					m_sFilesToParse.Clear();
+				}
+				foreach (File oFile in pending)
+				{
+					oFile.oResults.SetResults(Enumerable.Empty<SymbolData>());
 				}
 			}
 
@@ -369,89 +431,107 @@ namespace VS_QuickNavigation.Utils
 				if (m_oCancellationToken != null)
 				{
 					m_oCancellationToken.Cancel();
-					m_oSemaphore.Release(m_lThreads.Count);
+					if (m_lThreads.Count > 0)
+					{
+						try { m_oSemaphore.Release(m_lThreads.Count); } catch (Exception) { }
+					}
 					foreach (Thread oThread in m_lThreads)
 					{
-						oThread.Join();
+						oThread.Join(3000);
 					}
 					m_lThreads.Clear();
+					m_oCancellationToken.Dispose();
 					m_oCancellationToken = null;
 				}
+				CompleteAllPendingWithEmpty();
 			}
 
 			public void Dispose()
 			{
 				StopThreads();
+				if (m_oSemaphore != null)
+				{
+					m_oSemaphore.Dispose();
+					m_oSemaphore = null;
+				}
 				s_oInstance = null;
 			}
 
 			public Future<IEnumerable<SymbolData>> AddFile(string sFile)
 			{
-				if (string.IsNullOrWhiteSpace(sFile))
+				if (string.IsNullOrWhiteSpace(sFile) || m_lThreads.Count == 0)
 					return null;
 
 				Future<IEnumerable<SymbolData>> oResults = null;
-				Monitor.Enter(m_sFilesToParse);
-				if (m_sFilesToParse.Any(f => sFile.Equals(f.sFile, StringComparison.InvariantCultureIgnoreCase)) == false)
+				lock (m_sFilesToParse)
 				{
-					File oFile = new File { sFile = sFile, oResults = new Future<IEnumerable<SymbolData>>() };
-					m_sFilesToParse.Add(oFile);
-					oResults = oFile.oResults;
-					m_oSemaphore.Release();
+					if (!m_sFilesToParse.Any(f => sFile.Equals(f.sFile, StringComparison.OrdinalIgnoreCase)))
+					{
+						File oFile = new File { sFile = sFile, oResults = new Future<IEnumerable<SymbolData>>() };
+						m_sFilesToParse.Add(oFile);
+						oResults = oFile.oResults;
+						m_oSemaphore?.Release();
+					}
 				}
-				Monitor.Exit(m_sFilesToParse);
 				return oResults;
 			}
 
 			public FutureList<IEnumerable<SymbolData>> AddFiles(IEnumerable<string> sFiles)
 			{
 				FutureList<IEnumerable<SymbolData>> oResults = new FutureList<IEnumerable<SymbolData>>();
-				Monitor.Enter(m_sFilesToParse);
+				if (sFiles == null || m_lThreads.Count == 0)
+					return oResults;
 
-				File[] oNewFile = sFiles
-					.AsParallel()
-					.Where(s => s != null && m_sFilesToParse.Any(f => f != null && f != null && f.sFile.Equals(s, StringComparison.InvariantCultureIgnoreCase)) == false)
-					.Select(s => new File { sFile = s, oResults = new Future<IEnumerable<SymbolData>>() })
-					.ToArray();
-
-				m_sFilesToParse.AddRange(oNewFile);
-				foreach (File oFile in oNewFile)
+				lock (m_sFilesToParse)
 				{
-					oResults.Add(oFile.oResults);
-				}
-				/*foreach (string sFile in sFiles)
-				{
-					if (string.IsNullOrWhiteSpace(sFile))
-					{
-						continue;
-					}
+					HashSet<string> existing = new HashSet<string>(
+						m_sFilesToParse.Where(f => f != null && f.sFile != null).Select(f => f.sFile),
+						StringComparer.OrdinalIgnoreCase);
 
-					if (m_sFilesToParse.Any(f => sFile.Equals(f.sFile, StringComparison.InvariantCultureIgnoreCase)) == false)
+					int added = 0;
+					foreach (string sFile in sFiles)
 					{
+						if (string.IsNullOrWhiteSpace(sFile) || !existing.Add(sFile))
+						{
+							continue;
+						}
+
 						File oFile = new File { sFile = sFile, oResults = new Future<IEnumerable<SymbolData>>() };
-						m_sFilesToParse.Add(oFile);
 						oResults.Add(oFile.oResults);
+						m_sFilesToParse.Add(oFile);
+						added++;
 					}
-				}*/
-				if (oResults.Count() > 0)
-					m_oSemaphore.Release(oResults.Count());
-				Monitor.Exit(m_sFilesToParse);
+
+					if (added > 0)
+					{
+						m_oSemaphore?.Release(added);
+					}
+				}
 
 				return oResults;
 			}
 
 			public void Cancel(Future<IEnumerable<SymbolData>> oFuture)
 			{
-				Monitor.Enter(m_sFilesToParse);
-				m_sFilesToParse.RemoveAll(f => f.oResults == oFuture);
-				Monitor.Exit(m_sFilesToParse);
+				if (oFuture == null)
+					return;
+
+				lock (m_sFilesToParse)
+				{
+					m_sFilesToParse.RemoveAll(f => f.oResults == oFuture);
+				}
 			}
 
 			public void Cancels(FutureList<IEnumerable<SymbolData>> oFutures)
 			{
-				Monitor.Enter(m_sFilesToParse);
-				m_sFilesToParse.RemoveAll(f => oFutures.Where(f2=>f2.Result == f.oResults).Any());
-				Monitor.Exit(m_sFilesToParse);
+				if (oFutures == null)
+					return;
+
+				HashSet<Future<IEnumerable<SymbolData>>> toCancel = new HashSet<Future<IEnumerable<SymbolData>>>(oFutures);
+				lock (m_sFilesToParse)
+				{
+					m_sFilesToParse.RemoveAll(f => toCancel.Contains(f.oResults));
+				}
 			}
 
 			static IEnumerable<string> ParseTypeList(string sTypes)
@@ -513,7 +593,7 @@ namespace VS_QuickNavigation.Utils
 
 				args += "--excmd=number ";              // Symbol stored by line number instead of pattern or line number
 
-				args += "--kinds=* ";                   // kinds
+				args += "--kinds-all=* ";               // kinds
 
 				args += "--kinds-c++=";                 // C++ kinds
 				args += "+p";                           // Include function prototypes
@@ -523,237 +603,276 @@ namespace VS_QuickNavigation.Utils
 				args += "--fields=* ";                  // Fields
 				args += "--fields-c++=* ";              // C++ Fields
 
-				args += "−−extras=";                    // Extras
-				args += "+r";                           // References
+				args += "--extras=";                    // Extras
 				args += "+F";                           // File scope
-				args += "+p";                           // Pseudo tag
 				args += " ";
 
-				Process process = new Process();
-				process.StartInfo.UseShellExecute = false;
-				process.StartInfo.FileName = GetCTagsPath();
-				process.StartInfo.CreateNoWindow = true;
-				process.StartInfo.RedirectStandardInput = true;
-				process.StartInfo.RedirectStandardOutput = true;
-				process.StartInfo.RedirectStandardError = true;
-				process.StartInfo.Arguments = args;
+				using (Process process = new Process())
+				{
+					process.StartInfo.UseShellExecute = false;
+					process.StartInfo.FileName = GetCTagsPath();
+					process.StartInfo.CreateNoWindow = true;
+					process.StartInfo.RedirectStandardInput = true;
+					process.StartInfo.RedirectStandardOutput = true;
+					process.StartInfo.RedirectStandardError = true;
+					process.StartInfo.Arguments = args;
+					process.ErrorDataReceived += (s, e) => { };
 
-				try
-				{
-					process.Start();
-					process.PriorityClass = ProcessPriorityClass.BelowNormal;
-				}
-				catch (Exception e)
-				{
-					throw new Exception(
-						"Cannot execute " + process.StartInfo.FileName + ".\n\"" +
-						e.Message + "\".\nPlease make sure it is on the PATH.");
-				}
-
-				string sJson = process.StandardOutput.ReadLine();
-
-				if (sJson != null)
-				{
-					CTagResultProgram oProgramResult = sJson.FromJson<CTagResultProgram>();
-				}
-				else
-				{
-					sJson = process.StandardError.ReadLine();
-				}
-
-				while (process.HasExited == false)
-				{
-					m_oSemaphore.WaitOne();
-					if (m_oCancellationToken.IsCancellationRequested)
+					try
 					{
-						process.Kill();
+						process.Start();
+						process.BeginErrorReadLine();
+						try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch (Exception) { }
 					}
-					else
+					catch (Exception e)
 					{
-						Monitor.Enter(m_sFilesToParse);
-						if (m_sFilesToParse.Count > 0)
+						Debug.WriteLine("Cannot execute " + process.StartInfo.FileName + ": " + e.Message);
+						if (Volatile.Read(ref m_iActiveWorkers) == 0)
 						{
-							File oFile = m_sFilesToParse[0];
-							m_sFilesToParse.RemoveAt(0);
+							CompleteAllPendingWithEmpty();
+						}
+						return;
+					}
 
-							Monitor.Exit(m_sFilesToParse);
+					Interlocked.Increment(ref m_iActiveWorkers);
+					try
+					{
+						string sJson = process.StandardOutput.ReadLine();
+						if (sJson == null)
+						{
+							return;
+						}
 
-							CTagCommandGenerateTagsFile oCommand = new CTagCommandGenerateTagsFile(oFile.sFile);
+						var tokenSource = m_oCancellationToken;
+						while (!process.HasExited && tokenSource != null && !tokenSource.IsCancellationRequested)
+						{
+							try
+							{
+								m_oSemaphore.WaitOne();
+							}
+							catch (ObjectDisposedException)
+							{
+								break;
+							}
+
+							if (tokenSource.IsCancellationRequested)
+							{
+								break;
+							}
+
+							File oFile = null;
+							lock (m_sFilesToParse)
+							{
+								if (m_sFilesToParse.Count > 0)
+								{
+									oFile = m_sFilesToParse[0];
+									m_sFilesToParse.RemoveAt(0);
+								}
+							}
+
+							if (oFile == null)
+							{
+								continue;
+							}
 
 							List<SymbolData> symbols = new List<SymbolData>();
-
-							process.StandardInput.WriteLine(oCommand.ToJson());
-							while (true)
+							try
 							{
-								sJson = process.StandardOutput.ReadLine();
-								//System.Diagnostics.Debug.WriteLine(sJson);
+								CTagCommandGenerateTagsFile oCommand = new CTagCommandGenerateTagsFile(oFile.sFile);
+								process.StandardInput.WriteLine(oCommand.ToJson());
+								process.StandardInput.Flush();
 
-								CTagResultTag oResult = sJson.FromJson<CTagResultTag>();
-								if (oResult != null)
+								while (true)
 								{
-									if (oResult._type == "completed")
+									sJson = process.StandardOutput.ReadLine();
+									if (sJson == null)
 									{
 										break;
 									}
-									else if (oResult._type == "tag")
+
+									CTagResultTag oResult = sJson.FromJson<CTagResultTag>();
+									if (oResult != null)
 									{
-										ESymbolType eType = ESymbolType.Namespace;
-										bool bTypeFound = false;
-
-										switch (oResult.kind)
+										if (oResult._type == "completed")
 										{
-											case "function":
-											case "method":
-												eType = ESymbolType.Method;
-												bTypeFound = true;
-												break;
-											case "prototype":
-												eType = ESymbolType.MethodPrototype;
-												bTypeFound = true;
-												break;
-											case "property":
-												eType = ESymbolType.Property;
-												bTypeFound = true;
-												break;
-											case "namespace":
-												eType = ESymbolType.Namespace;
-												bTypeFound = true;
-												break;
-											case "struct":
-												eType = ESymbolType.Struct;
-												bTypeFound = true;
-												break;
-											case "union":
-												eType = ESymbolType.Union;
-												bTypeFound = true;
-												break;
-											case "class":
-												eType = ESymbolType.Class;
-												bTypeFound = true;
-												break;
-											case "interface":
-												eType = ESymbolType.Interface;
-												bTypeFound = true;
-												break;
-											case "typedef":
-												eType = ESymbolType.TypeDef;
-												bTypeFound = true;
-												break;
-											case "macro":
-												eType = ESymbolType.Macro;
-												bTypeFound = true;
-												break;
-											case "enum":
-												eType = ESymbolType.Enumeration;
-												bTypeFound = true;
-												break;
-											case "enumerator":
-												eType = ESymbolType.Enumerator;
-												bTypeFound = true;
-												break;
-											case "member":
-											case "field":
-												eType = ESymbolType.Field;
-												bTypeFound = true;
-												break;
-											case "event":
-												eType = ESymbolType.Event;
-												bTypeFound = true;
-												break;
-											case "variable":
-												eType = ESymbolType.Variable;
-												bTypeFound = true;
-												break;
-											case "local":
-												eType = ESymbolType.Local;
-												bTypeFound = true;
-												break;
+											break;
 										}
-										if (bTypeFound)
+										else if (oResult._type == "tag" && !string.IsNullOrEmpty(oResult.name))
 										{
-											string cleanSymbol = oResult.name;
-											int iPos = cleanSymbol.LastIndexOf(':');
-											iPos = Math.Max(iPos, cleanSymbol.LastIndexOf('.'));
-											if (iPos != -1)
+											ESymbolType eType = ESymbolType.Namespace;
+											bool bTypeFound = false;
+
+											switch (oResult.kind)
 											{
-												cleanSymbol = cleanSymbol.Substring(iPos + 1);
+												case "function":
+												case "method":
+													eType = ESymbolType.Method;
+													bTypeFound = true;
+													break;
+												case "prototype":
+													eType = ESymbolType.MethodPrototype;
+													bTypeFound = true;
+													break;
+												case "property":
+													eType = ESymbolType.Property;
+													bTypeFound = true;
+													break;
+												case "namespace":
+													eType = ESymbolType.Namespace;
+													bTypeFound = true;
+													break;
+												case "struct":
+													eType = ESymbolType.Struct;
+													bTypeFound = true;
+													break;
+												case "union":
+													eType = ESymbolType.Union;
+													bTypeFound = true;
+													break;
+												case "class":
+													eType = ESymbolType.Class;
+													bTypeFound = true;
+													break;
+												case "interface":
+													eType = ESymbolType.Interface;
+													bTypeFound = true;
+													break;
+												case "typedef":
+													eType = ESymbolType.TypeDef;
+													bTypeFound = true;
+													break;
+												case "macro":
+													eType = ESymbolType.Macro;
+													bTypeFound = true;
+													break;
+												case "enum":
+													eType = ESymbolType.Enumeration;
+													bTypeFound = true;
+													break;
+												case "enumerator":
+													eType = ESymbolType.Enumerator;
+													bTypeFound = true;
+													break;
+												case "member":
+												case "field":
+													eType = ESymbolType.Field;
+													bTypeFound = true;
+													break;
+												case "event":
+													eType = ESymbolType.Event;
+													bTypeFound = true;
+													break;
+												case "variable":
+													eType = ESymbolType.Variable;
+													bTypeFound = true;
+													break;
+												case "local":
+													eType = ESymbolType.Local;
+													bTypeFound = true;
+													break;
 											}
-
-											SymbolData oSymbol = new SymbolData(cleanSymbol, oResult.line, eType);
-
-											if (oResult.signature != null)
+											if (bTypeFound)
 											{
-												oSymbol.Parameters = oResult.signature;
-											}
-
-											if (oResult.scope != null)
-											{
-												if (oResult.scopeKind != null)
-													oSymbol.Scope = oResult.scopeKind + ":" + oResult.scope;
-												else
-													oSymbol.Scope = "unknown:" + oResult.scope;
-											}
-
-											if (oResult.typeref != null)
-											{
-												string sTypeRef = oResult.typeref;
-												if (sTypeRef.StartsWith("typename:"))
-													sTypeRef = sTypeRef.Substring("typename:".Length);
-												oSymbol.TypeRef = sTypeRef;
-											}
-
-											if (oResult.access != null)
-											{
-												oSymbol.Access = oResult.access;
-											}
-
-											if (oResult.inherits != null)
-											{
-												oSymbol.Inherits = ParseTypeList(oResult.inherits).ToArray();
-												if (oSymbol.Inherits != null && oSymbol.Inherits.Length == 0)
+												string cleanSymbol = oResult.name;
+												int iPos = cleanSymbol.LastIndexOf(':');
+												iPos = Math.Max(iPos, cleanSymbol.LastIndexOf('.'));
+												if (iPos != -1)
 												{
-													oSymbol.Inherits = null;
+													cleanSymbol = cleanSymbol.Substring(iPos + 1);
 												}
-											}
 
-											if (oResult.template != null)
-											{
-												oSymbol.Templates = ParseTypeList(oResult.template).ToArray();
-												if (oSymbol.Templates != null && oSymbol.Templates.Length == 0)
+												SymbolData oSymbol = new SymbolData(cleanSymbol, oResult.line, eType);
+
+												if (oResult.signature != null)
 												{
-													oSymbol.Templates = null;
+													oSymbol.Parameters = oResult.signature;
 												}
-											}
 
-											if (oResult.specialization != null)
-											{
-												oSymbol.Specializations = ParseTypeList(oResult.specialization).ToArray();
-												if (oSymbol.Specializations != null && oSymbol.Specializations.Length == 0)
+												if (oResult.scope != null)
 												{
-													oSymbol.Specializations = null;
+													if (oResult.scopeKind != null)
+														oSymbol.Scope = oResult.scopeKind + ":" + oResult.scope;
+													else
+														oSymbol.Scope = "unknown:" + oResult.scope;
 												}
-											}
 
-											if (oResult.end != -1)
-											{
-												oSymbol.EndLine = oResult.end;
-											}
+												if (oResult.typeref != null)
+												{
+													string sTypeRef = oResult.typeref;
+													if (sTypeRef.StartsWith("typename:"))
+														sTypeRef = sTypeRef.Substring("typename:".Length);
+													oSymbol.TypeRef = sTypeRef;
+												}
 
-											string sFileName = oResult.path;
-											oSymbol.AssociatedFile = Common.Instance.SolutionWatcher.GetFileDataByPath(sFileName);
-											symbols.Add(oSymbol);
+												if (oResult.access != null)
+												{
+													oSymbol.Access = oResult.access;
+												}
+
+												if (oResult.inherits != null)
+												{
+													oSymbol.Inherits = ParseTypeList(oResult.inherits).ToArray();
+													if (oSymbol.Inherits != null && oSymbol.Inherits.Length == 0)
+													{
+														oSymbol.Inherits = null;
+													}
+												}
+
+												if (oResult.template != null)
+												{
+													oSymbol.Templates = ParseTypeList(oResult.template).ToArray();
+													if (oSymbol.Templates != null && oSymbol.Templates.Length == 0)
+													{
+														oSymbol.Templates = null;
+													}
+												}
+
+												if (oResult.specialization != null)
+												{
+													oSymbol.Specializations = ParseTypeList(oResult.specialization).ToArray();
+													if (oSymbol.Specializations != null && oSymbol.Specializations.Length == 0)
+													{
+														oSymbol.Specializations = null;
+													}
+												}
+
+												if (oResult.end > 0)
+												{
+													oSymbol.EndLine = oResult.end;
+												}
+
+												string sFileName = oResult.path;
+												oSymbol.AssociatedFile = Common.Instance.SolutionWatcher?.GetFileDataByPath(sFileName);
+												symbols.Add(oSymbol);
+											}
 										}
 									}
 								}
-							};
-
-							//Thread.Sleep(1000);
-							oFile.oResults.SetResults(symbols);
+							}
+							catch (Exception e)
+							{
+								Debug.WriteLine("CTags parse error for " + oFile.sFile + ": " + e.Message);
+							}
+							finally
+							{
+								oFile.oResults.SetResults(symbols);
+							}
 						}
-						else
+					}
+					finally
+					{
+						try
 						{
-							Monitor.Exit(m_sFilesToParse);
-							Thread.Sleep(150); //Should not happen
+							if (!process.HasExited)
+							{
+								process.Kill();
+							}
+						}
+						catch (Exception) { }
+
+						if (Interlocked.Decrement(ref m_iActiveWorkers) == 0)
+						{
+							CompleteAllPendingWithEmpty();
 						}
 					}
 				}
