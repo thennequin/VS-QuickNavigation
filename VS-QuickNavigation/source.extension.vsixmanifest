@@ -3,7 +3,7 @@
     <Metadata>
         <Identity Id="VS-QuickNavigation.Thibault HENNEQUIN.3694b9f7-556b-4c70-9ac4-0268e6449115" Version="0.9" Language="en-US" Publisher="Thibault HENNEQUIN" />
         <DisplayName>VS-QuickNavigation</DisplayName>
-        <Description xml:space="preserve">Navigate quickly between you solution files and your active document methods.</Description>
+        <Description xml:space="preserve">Navigate quickly between your solution files and your active document methods.</Description>
         <Icon>Resources\Icon.png</Icon>
         <PreviewImage>Resources\Preview.png</PreviewImage>
     </Metadata>
@@ -22,7 +22,7 @@
         </InstallationTarget>
     </Installation>
     <Dependencies>
-        <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" d:Source="Manual" Version="[4.6.2,)" />
+        <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" d:Source="Manual" Version="[4.7.2,)" />
     </Dependencies>
     <Assets>
         <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" />
