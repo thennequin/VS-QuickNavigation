@@ -621,87 +621,276 @@ namespace VS_QuickNavigation
 			}
 		}
 
+		static readonly HashSet<string> sIgnoredVirtualFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+		{
+			"External Dependencies",
+			"Dependencies",
+			"References",
+			"Analyzers"
+		};
+
 		static List<KeyValuePair<string, string>> GetSolutionFileEntries(CancellationToken? cancelToken = null)
 		{
+			ThreadHelper.ThrowIfNotOnUIThread();
+
+			var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 			List<KeyValuePair<string, string>> newFiles = new List<KeyValuePair<string, string>>();
-			if (Common.Instance.DTE2?.Solution == null)
+
+			IVsSolution solution = Common.Instance.Solution;
+			if (solution == null)
 			{
 				return newFiles;
 			}
 
-			foreach (EnvDTE.Project project in GetProjects(Common.Instance.DTE2.Solution, cancelToken))
+			IEnumHierarchies enumerator;
+			Guid guid = Guid.Empty;
+			if (solution.GetProjectEnum((uint)__VSENUMPROJFLAGS.EPF_LOADEDINSOLUTION, ref guid, out enumerator) != VSConstants.S_OK ||
+				enumerator == null)
+			{
+				return newFiles;
+			}
+
+			IVsHierarchy[] hierarchies = new IVsHierarchy[1];
+			uint fetched;
+			enumerator.Reset();
+			while (enumerator.Next(1, hierarchies, out fetched) == VSConstants.S_OK && fetched == 1)
 			{
 				if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
 				{
 					break;
 				}
 
-				string projectName = null;
-				try { projectName = project.Name; } catch (Exception) { }
-
-				EnvDTE.ProjectItems projectItems = null;
-				try { projectItems = project.ProjectItems; } catch (Exception) { }
-
-				short preferredIndex = 0;
-				bool indexResolved = false;
-
-				foreach (EnvDTE.ProjectItem file in GetProjectItemsFiles(projectItems, cancelToken))
+				IVsHierarchy hierarchy = hierarchies[0];
+				IVsProject project = hierarchy as IVsProject;
+				if (hierarchy == null || project == null)
 				{
-					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-					{
-						break;
-					}
+					continue;
+				}
 
+				string projectName = null;
+				object nameObj;
+				if (hierarchy.GetProperty(VSConstants.VSITEMID_ROOT, (int)__VSHPROPID.VSHPROPID_Name, out nameObj) == VSConstants.S_OK)
+				{
+					projectName = nameObj as string;
+				}
+
+				string projectDir = null;
+				string projectDoc;
+				if (project.GetMkDocument(VSConstants.VSITEMID_ROOT, out projectDoc) == VSConstants.S_OK && !string.IsNullOrEmpty(projectDoc))
+				{
 					try
 					{
-						if (file.FileCount <= 0)
+						projectDir = Path.GetDirectoryName(projectDoc);
+						if (string.IsNullOrEmpty(projectName))
 						{
-							continue;
-						}
-
-						string filePath = null;
-						if (indexResolved)
-						{
-							try { filePath = file.FileNames[preferredIndex]; } catch (Exception) { }
-						}
-						else
-						{
-							try
-							{
-								filePath = file.FileNames[0];
-								if (!string.IsNullOrEmpty(filePath))
-								{
-									preferredIndex = 0;
-									indexResolved = true;
-								}
-							}
-							catch (Exception) { }
-
-							if (!indexResolved)
-							{
-								try
-								{
-									filePath = file.FileNames[1];
-									if (!string.IsNullOrEmpty(filePath))
-									{
-										preferredIndex = 1;
-										indexResolved = true;
-									}
-								}
-								catch (Exception) { }
-							}
-						}
-
-						if (!string.IsNullOrEmpty(filePath))
-						{
-							newFiles.Add(new KeyValuePair<string, string>(filePath, projectName));
+							projectName = Path.GetFileNameWithoutExtension(projectDoc);
 						}
 					}
-					catch (Exception) { }
+					catch (ArgumentException) { }
+				}
+
+				CollectHierarchyFiles(hierarchy, project, projectName, projectDir, newFiles, cancelToken);
+			}
+
+			stopwatch.Stop();
+			System.Diagnostics.Debug.WriteLine($"QuickNavigation: Discovered {newFiles.Count} files via IVsHierarchy in {stopwatch.ElapsedMilliseconds} ms");
+
+			return newFiles;
+		}
+
+		static void CollectHierarchyFiles(
+			IVsHierarchy hierarchy,
+			IVsProject project,
+			string projectName,
+			string projectDir,
+			List<KeyValuePair<string, string>> output,
+			CancellationToken? cancelToken)
+		{
+			ThreadHelper.ThrowIfNotOnUIThread();
+
+			// Detect whether this hierarchy supports VisibleChild traversal (skips hidden internal nodes in CPS)
+			int firstChildProp = (int)__VSHPROPID.VSHPROPID_FirstVisibleChild;
+			int nextSiblingProp = (int)__VSHPROPID.VSHPROPID_NextVisibleSibling;
+
+			object rootChildObj;
+			int hr = hierarchy.GetProperty(VSConstants.VSITEMID_ROOT, firstChildProp, out rootChildObj);
+			if (hr != VSConstants.S_OK)
+			{
+				firstChildProp = (int)__VSHPROPID.VSHPROPID_FirstChild;
+				nextSiblingProp = (int)__VSHPROPID.VSHPROPID_NextSibling;
+				hr = hierarchy.GetProperty(VSConstants.VSITEMID_ROOT, firstChildProp, out rootChildObj);
+				if (hr != VSConstants.S_OK)
+				{
+					return;
 				}
 			}
 
-			return newFiles;
+			uint rootChildId = ToItemId(rootChildObj);
+			if (rootChildId == VSConstants.VSITEMID_NIL)
+			{
+				return;
+			}
+
+			HashSet<uint> visited = new HashSet<uint>();
+			Stack<uint> stack = new Stack<uint>(64);
+			stack.Push(rootChildId);
+
+			while (stack.Count > 0)
+			{
+				if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
+				{
+					return;
+				}
+
+				uint itemId = stack.Pop();
+				if (itemId == VSConstants.VSITEMID_NIL || !visited.Add(itemId))
+				{
+					continue;
+				}
+
+				// Push sibling first so we traverse depth-first without recursion overhead
+				object siblingObj;
+				if (hierarchy.GetProperty(itemId, nextSiblingProp, out siblingObj) == VSConstants.S_OK)
+				{
+					uint siblingId = ToItemId(siblingObj);
+					if (siblingId != VSConstants.VSITEMID_NIL)
+					{
+						stack.Push(siblingId);
+					}
+				}
+
+				// Skip non-member items (e.g. Show All Files / External Dependencies items)
+				object isNonMemberObj;
+				if (hierarchy.GetProperty(itemId, (int)__VSHPROPID.VSHPROPID_IsNonMemberItem, out isNonMemberObj) == VSConstants.S_OK &&
+					isNonMemberObj is bool && (bool)isNonMemberObj)
+				{
+					continue;
+				}
+
+				Guid itemType;
+				int typeHr = hierarchy.GetGuidProperty(itemId, (int)__VSHPROPID.VSHPROPID_TypeGuid, out itemType);
+
+				if (typeHr == VSConstants.S_OK)
+				{
+					if (itemType == VSConstants.GUID_ItemType_SubProject)
+					{
+						continue;
+					}
+
+					if (itemType == VSConstants.GUID_ItemType_PhysicalFile)
+					{
+						string filePath = GetItemFilePath(hierarchy, project, itemId, projectDir);
+						if (!string.IsNullOrEmpty(filePath))
+						{
+							output.Add(new KeyValuePair<string, string>(filePath, projectName));
+						}
+
+						// Physical files can have nested code-behind files (e.g., .xaml -> .xaml.cs)
+						PushFirstChild(hierarchy, itemId, firstChildProp, stack);
+						continue;
+					}
+
+					if (itemType == VSConstants.GUID_ItemType_PhysicalFolder ||
+						itemType == VSConstants.GUID_ItemType_VirtualFolder)
+					{
+						if (itemType == VSConstants.GUID_ItemType_VirtualFolder)
+						{
+							object folderNameObj;
+							if (hierarchy.GetProperty(itemId, (int)__VSHPROPID.VSHPROPID_Name, out folderNameObj) == VSConstants.S_OK &&
+								folderNameObj is string && sIgnoredVirtualFolders.Contains((string)folderNameObj))
+							{
+								continue;
+							}
+						}
+
+						PushFirstChild(hierarchy, itemId, firstChildProp, stack);
+						continue;
+					}
+
+					// Unknown non-empty TypeGuid (References, Dependencies, Analyzers, etc.) -> skip subtree
+					if (itemType != Guid.Empty)
+					{
+						continue;
+					}
+				}
+
+				// Fallback for custom project systems returning E_NOTIMPL / Guid.Empty for TypeGuid
+				object captionObj;
+				if (hierarchy.GetProperty(itemId, (int)__VSHPROPID.VSHPROPID_Name, out captionObj) == VSConstants.S_OK &&
+					captionObj is string && sIgnoredVirtualFolders.Contains((string)captionObj))
+				{
+					continue;
+				}
+
+				string fallbackPath = GetItemFilePath(hierarchy, project, itemId, projectDir);
+				if (!string.IsNullOrEmpty(fallbackPath) && !fallbackPath.EndsWith("\\") && !fallbackPath.EndsWith("/"))
+				{
+					output.Add(new KeyValuePair<string, string>(fallbackPath, projectName));
+				}
+
+				PushFirstChild(hierarchy, itemId, firstChildProp, stack);
+			}
+		}
+
+		static uint ToItemId(object value)
+		{
+			if (value is int)
+			{
+				return unchecked((uint)(int)value);
+			}
+			if (value is uint)
+			{
+				return (uint)value;
+			}
+			return VSConstants.VSITEMID_NIL;
+		}
+
+		static void PushFirstChild(IVsHierarchy hierarchy, uint itemId, int firstChildProp, Stack<uint> stack)
+		{
+			ThreadHelper.ThrowIfNotOnUIThread();
+
+			object childObj;
+			if (hierarchy.GetProperty(itemId, firstChildProp, out childObj) == VSConstants.S_OK)
+			{
+				uint childId = ToItemId(childObj);
+				if (childId != VSConstants.VSITEMID_NIL)
+				{
+					stack.Push(childId);
+				}
+			}
+		}
+
+		static string GetItemFilePath(IVsHierarchy hierarchy, IVsProject project, uint itemId, string projectDir)
+		{
+			ThreadHelper.ThrowIfNotOnUIThread();
+
+			string filePath = null;
+			if (project.GetMkDocument(itemId, out filePath) != VSConstants.S_OK || string.IsNullOrEmpty(filePath))
+			{
+				if (hierarchy.GetCanonicalName(itemId, out filePath) != VSConstants.S_OK)
+				{
+					return null;
+				}
+			}
+
+			if (string.IsNullOrEmpty(filePath))
+			{
+				return null;
+			}
+
+			try
+			{
+				if (!Path.IsPathRooted(filePath) && !string.IsNullOrEmpty(projectDir))
+				{
+					filePath = Path.GetFullPath(Path.Combine(projectDir, filePath));
+				}
+			}
+			catch (Exception)
+			{
+				return null;
+			}
+
+			return filePath;
 		}
 
 		public static IEnumerable<FileData> GetSolutionsFiles(CancellationToken? cancelToken = null)
@@ -709,142 +898,6 @@ namespace VS_QuickNavigation
 			return GetSolutionFileEntries(cancelToken)
 				.Select(entry => new FileData(entry.Key, entry.Value))
 				.ToList();
-		}
-
-		static IEnumerable<EnvDTE.Project> GetProjects(EnvDTE.Solution solution, CancellationToken? cancelToken = null)
-		{
-			if (solution?.Projects == null)
-			{
-				yield break;
-			}
-
-			foreach (EnvDTE.Project project in solution.Projects)
-			{
-				if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-				{
-					break;
-				}
-
-				foreach (EnvDTE.Project subProject in GetSubProjects(project, cancelToken))
-				{
-					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-					{
-						break;
-					}
-
-					yield return subProject;
-				}
-			}
-		}
-
-		static IEnumerable<EnvDTE.Project> GetSubProjects(EnvDTE.Project project, CancellationToken? cancelToken = null)
-		{
-			if (project == null)
-			{
-				yield break;
-			}
-
-			string kind = null;
-			try { kind = project.Kind; } catch (Exception) { }
-
-			if (kind != EnvDTEEmbed.ProjectKinds.vsProjectKindSolutionFolder)
-			{
-				yield return project;
-				yield break;
-			}
-
-			EnvDTE.ProjectItems projectItems = null;
-			try { projectItems = project.ProjectItems; } catch (Exception) { }
-
-			if (projectItems != null)
-			{
-				foreach (EnvDTE.ProjectItem subProjectItem in projectItems)
-				{
-					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-					{
-						break;
-					}
-
-					EnvDTE.Project subProject = null;
-					try { subProject = subProjectItem.SubProject; } catch (Exception) { }
-
-					foreach (EnvDTE.Project subSubProject in GetSubProjects(subProject, cancelToken))
-					{
-						if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-						{
-							break;
-						}
-
-						yield return subSubProject;
-					}
-				}
-			}
-		}
-
-		static readonly string sPhysicalFileKind = VSConstants.GUID_ItemType_PhysicalFile.ToString("B");
-
-		static IEnumerable<EnvDTE.ProjectItem> GetProjectItemsFiles(EnvDTE.ProjectItems projectItems, CancellationToken? cancelToken = null)
-		{
-			if (projectItems == null)
-			{
-				yield break;
-			}
-
-			foreach (EnvDTE.ProjectItem projectItem in projectItems)
-			{
-				if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-				{
-					break;
-				}
-
-				string kindStr = null;
-				try { kindStr = projectItem.Kind; } catch (Exception) { }
-
-				bool isPhysicalFile = !string.IsNullOrEmpty(kindStr) &&
-					string.Equals(kindStr, sPhysicalFileKind, StringComparison.OrdinalIgnoreCase);
-
-				if (isPhysicalFile)
-				{
-					yield return projectItem;
-				}
-
-				EnvDTE.ProjectItems childItems = null;
-				try { childItems = projectItem.ProjectItems; } catch (Exception) { }
-
-				if (childItems != null)
-				{
-					foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(childItems, cancelToken))
-					{
-						if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-						{
-							break;
-						}
-
-						yield return subProjectItem;
-					}
-				}
-
-				if (!isPhysicalFile)
-				{
-					EnvDTE.Project subProj = null;
-					try { subProj = projectItem.SubProject; } catch (Exception) { }
-					if (subProj != null)
-					{
-						EnvDTE.ProjectItems subProjItems = null;
-						try { subProjItems = subProj.ProjectItems; } catch (Exception) { }
-
-						foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(subProjItems, cancelToken))
-						{
-							if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-							{
-								break;
-							}
-
-							yield return subProjectItem;
-						}
-					}
-				}
-			}
 		}
 
 		static string GetSymbolsDatabasePath(string solutionFileName)
@@ -1017,7 +1070,7 @@ namespace VS_QuickNavigation
 			var dispatcher = System.Windows.Application.Current?.Dispatcher;
 			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
 			{
-				dispatcher.BeginInvoke(new Action(() =>
+				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
 				{
 					try
 					{
@@ -1066,87 +1119,119 @@ namespace VS_QuickNavigation
 			CancellationTokenSource oToken = mTokenSymbolList;
 			System.Threading.Tasks.Task oPreviousTask = mTaskSymbolList;
 
+			string[] listedExts = Common.Instance.Settings?.ListedExtensions ?? new string[0];
+			HashSet<string> extSet = new HashSet<string>(listedExts, StringComparer.OrdinalIgnoreCase);
+
 			mTaskSymbolList = System.Threading.Tasks.Task.Factory.StartNew(() =>
 			{
-				if (oPreviousTask != null && !oPreviousTask.IsCompleted)
+				ThreadPriority previousPriority = Thread.CurrentThread.Priority;
+				try
 				{
-					try { oPreviousTask.Wait(); } catch (Exception) { }
-				}
-				oPreviousToken?.Dispose();
+					Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
 
-				if (oToken.IsCancellationRequested || mDisposed)
-				{
-					return;
-				}
+					if (oPreviousTask != null && !oPreviousTask.IsCompleted)
+					{
+						try { oPreviousTask.Wait(); } catch (Exception) { }
+					}
+					oPreviousToken?.Dispose();
 
-				if (!string.IsNullOrEmpty(solutionFileName) &&
-					!string.Equals(mLoadedDatabaseSolution, solutionFileName, StringComparison.OrdinalIgnoreCase))
-				{
-					ReadSymbolDatabase(dbPath);
-					mLoadedDatabaseSolution = solutionFileName;
-				}
-
-				List<string> lToGenerate = new List<string>();
-
-				foreach (FileData fileData in filesSnapshot)
-				{
 					if (oToken.IsCancellationRequested || mDisposed)
 					{
 						return;
 					}
 
-					if (!File.Exists(fileData.Path))
+					if (!string.IsNullOrEmpty(solutionFileName) &&
+						!string.Equals(mLoadedDatabaseSolution, solutionFileName, StringComparison.OrdinalIgnoreCase))
 					{
-						continue;
+						ReadSymbolDatabase(dbPath);
+						mLoadedDatabaseSolution = solutionFileName;
 					}
 
-					if (fileData.LastSymbolsGeneration == DateTime.MinValue
-						|| fileData.LastSymbolsGeneration < File.GetLastWriteTime(fileData.Path))
+					List<string> lToGenerate = new List<string>();
+
+					foreach (FileData fileData in filesSnapshot)
 					{
-						lToGenerate.Add(fileData.Path);
+						if (oToken.IsCancellationRequested || mDisposed)
+						{
+							return;
+						}
+
+						if (extSet.Count > 0 && !extSet.Contains(fileData.Extension))
+						{
+							continue;
+						}
+
+						if (!File.Exists(fileData.Path))
+						{
+							continue;
+						}
+
+						if (fileData.LastSymbolsGeneration == DateTime.MinValue
+							|| fileData.LastSymbolsGeneration < File.GetLastWriteTime(fileData.Path))
+						{
+							lToGenerate.Add(fileData.Path);
+						}
 					}
-				}
 
-				if (lToGenerate.Count == 0)
-				{
-					return;
-				}
-
-				IEnumerable<SymbolData> symbols = CTagsGenerator.GeneratorFromFilesWithProgress(lToGenerate, oToken);
-
-				if (oToken.IsCancellationRequested || mDisposed)
-				{
-					return;
-				}
-
-				UpdateStatusBar(sbar =>
-				{
-					sbar.Progress(true, "Sorting symbols", 0, 1);
-					sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-				});
-
-				try
-				{
-					symbols
-						.Where(symbol => symbol != null && symbol.AssociatedFile != null)
-						.AsParallel()
-						.GroupBy(symbol => symbol.AssociatedFile)
-						.ForAll(pair => pair.Key.SetSymbols(pair));
-
-					if (!oToken.IsCancellationRequested && !mDisposed)
+					if (lToGenerate.Count == 0)
 					{
-						WriteSymbolDatabase(dbPath, filesSnapshot);
+						return;
+					}
+
+					IEnumerable<SymbolData> symbols = CTagsGenerator.GeneratorFromFilesWithProgress(lToGenerate, oToken);
+
+					if (oToken.IsCancellationRequested || mDisposed)
+					{
+						return;
+					}
+
+					UpdateStatusBar(sbar =>
+					{
+						sbar.Progress(true, "Sorting symbols", 0, 1);
+						sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
+					});
+
+					try
+					{
+						var grouped = new Dictionary<FileData, List<SymbolData>>();
+						foreach (SymbolData symbol in symbols)
+						{
+							if (symbol != null && symbol.AssociatedFile != null)
+							{
+								List<SymbolData> list;
+								if (!grouped.TryGetValue(symbol.AssociatedFile, out list))
+								{
+									list = new List<SymbolData>();
+									grouped[symbol.AssociatedFile] = list;
+								}
+								list.Add(symbol);
+							}
+						}
+
+						foreach (var pair in grouped)
+						{
+							pair.Key.SetSymbols(pair.Value);
+						}
+
+						if (!oToken.IsCancellationRequested && !mDisposed)
+						{
+							WriteSymbolDatabase(dbPath, filesSnapshot);
+						}
+					}
+					finally
+					{
+						UpdateStatusBar(sbar =>
+						{
+							sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
+							sbar.Progress(false);
+						});
 					}
 				}
 				finally
 				{
-					UpdateStatusBar(sbar =>
-					{
-						sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-						sbar.Progress(false);
-					});
+					try { Thread.CurrentThread.Priority = previousPriority; } catch (Exception) { }
 				}
-			}, oToken.Token, TaskCreationOptions.None, TaskScheduler.Default);
+			}, oToken.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 		}
 	}
 }
