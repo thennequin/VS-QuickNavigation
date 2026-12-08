@@ -165,10 +165,19 @@ namespace VS_QuickNavigation
 				matchIndexOut.Add(new Match(currentMatch.Value, j - currentMatch.Value));
 			}
 
+			if (iPatternLen <= 0)
+			{
+				iOutStart = iStart;
+				iOutEnd = iEnd;
+				iOutComboEnd = iCombo;
+				iOutCharCount = 0;
+				return 0;
+			}
+
 			iGlobalScore += iCurrentScore;
 
-			float fPatternScoreRadio = (float)(iPatternPos) / (float)(iPatternLen - 1);
-			iGlobalScore = (int)Math.Round((float)iGlobalScore * fPatternScoreRadio);
+			float fPatternScoreRatio = (float)iPatternPos / (float)iPatternLen;
+			iGlobalScore = (int)Math.Round((float)iGlobalScore * fPatternScoreRatio);
 
 			iOutStart = iStart;
 			iOutEnd = iEnd;
@@ -239,7 +248,16 @@ namespace VS_QuickNavigation
 
 		public static int Search(string sQuery, string sContent, List<Match> matchIndexOut = null, int doubleScoreStart = 0)
 		{
-			string[] aQueryPatterns = sQuery.Split(' ');
+			if (string.IsNullOrEmpty(sQuery) || string.IsNullOrEmpty(sContent))
+			{
+				return 0;
+			}
+
+			string[] aQueryPatterns = sQuery.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+			if (aQueryPatterns.Length == 0)
+			{
+				return 0;
+			}
 
 			int iScore = 0;
 			int iLastCombo = 1;
@@ -258,8 +276,12 @@ namespace VS_QuickNavigation
 				}
 			}
 
-			float fLengthMatchMultiplicator = 1f + (float)iTotalCharCount / (float)(sContent.Length - doubleScoreStart);
-			iScore = (int)Math.Round((float)iScore * fLengthMatchMultiplicator);
+			int denom = sContent.Length - doubleScoreStart;
+			if (denom > 0)
+			{
+				float fLengthMatchMultiplicator = 1f + (float)iTotalCharCount / (float)denom;
+				iScore = (int)Math.Round((float)iScore * fLengthMatchMultiplicator);
+			}
 
 			if (matchIndexOut != null)
 			{
@@ -272,28 +294,48 @@ namespace VS_QuickNavigation
 		public static void FormatMatches(string sString, List<Match> matches, List<Tuple<string, bool>> formatted, int start = 0/*, int end = -1*/)
 		{
 			formatted.Clear();
-			if (matches.Count > 0)
+			if (string.IsNullOrEmpty(sString) || start >= sString.Length)
+			{
+				return;
+			}
+			if (start < 0)
+			{
+				start = 0;
+			}
+
+			if (matches != null && matches.Count > 0)
 			{
 				int previousIndex = start;
 				foreach (var match in matches)
 				{
-					if (match.Index < start && (match.Index + match.Length) < start)
+					int matchStart = match.Index;
+					int matchEnd = Math.Min(sString.Length, match.Index + match.Length);
+
+					if (matchEnd <= previousIndex)
 					{
 						continue;
 					}
-					if (match.Index > start)
-					{
-						formatted.Add(Tuple.Create(sString.Substring(previousIndex, match.Index - previousIndex), false));
-					}
-					formatted.Add(Tuple.Create(sString.Substring(match.Index, match.Length), true));
 
-					previousIndex = match.Index + match.Length;
+					if (matchStart < previousIndex)
+					{
+						matchStart = previousIndex;
+					}
+
+					if (matchStart > previousIndex)
+					{
+						formatted.Add(Tuple.Create(sString.Substring(previousIndex, matchStart - previousIndex), false));
+					}
+
+					if (matchEnd > matchStart)
+					{
+						formatted.Add(Tuple.Create(sString.Substring(matchStart, matchEnd - matchStart), true));
+						previousIndex = matchEnd;
+					}
 				}
 
-				Match lastMatch = matches[matches.Count - 1];
-				if ((lastMatch.Index + lastMatch.Length) < sString.Length)
+				if (previousIndex < sString.Length)
 				{
-					formatted.Add(Tuple.Create(sString.Substring(Math.Max(start,lastMatch.Index + lastMatch.Length)), false));
+					formatted.Add(Tuple.Create(sString.Substring(previousIndex), false));
 				}
 			}
 			else
