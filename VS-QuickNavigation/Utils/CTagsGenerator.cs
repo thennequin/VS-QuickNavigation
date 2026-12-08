@@ -205,7 +205,7 @@ namespace VS_QuickNavigation.Utils
 			var dispatcher = System.Windows.Application.Current?.Dispatcher;
 			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
 			{
-				dispatcher.BeginInvoke(new Action(() =>
+				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
 				{
 					try
 					{
@@ -406,6 +406,7 @@ namespace VS_QuickNavigation.Utils
 				{
 					Thread oThread = new Thread(new ThreadStart(TaskCTagsInteractive));
 					oThread.IsBackground = true;
+					oThread.Priority = ThreadPriority.BelowNormal;
 					oThread.Name = "CTagsWorker-" + i;
 					oThread.Start();
 					m_lThreads.Add(oThread);
@@ -676,6 +677,7 @@ namespace VS_QuickNavigation.Utils
 							}
 
 							List<SymbolData> symbols = new List<SymbolData>();
+							FileData associatedFile = Common.Instance.SolutionWatcher?.GetFileDataByPath(oFile.sFile);
 							try
 							{
 								CTagCommandGenerateTagsFile oCommand = new CTagCommandGenerateTagsFile(oFile.sFile);
@@ -841,8 +843,7 @@ namespace VS_QuickNavigation.Utils
 													oSymbol.EndLine = oResult.end;
 												}
 
-												string sFileName = oResult.path;
-												oSymbol.AssociatedFile = Common.Instance.SolutionWatcher?.GetFileDataByPath(sFileName);
+												oSymbol.AssociatedFile = associatedFile ?? Common.Instance.SolutionWatcher?.GetFileDataByPath(oResult.path);
 												symbols.Add(oSymbol);
 											}
 										}
