@@ -13,6 +13,9 @@ namespace VS_QuickNavigation.Utils
 	{
 		public static void InvokeIfRequired(this Dispatcher disp, Action dotIt, DispatcherPriority priority)
 		{
+			if (disp == null || disp.HasShutdownStarted || disp.HasShutdownFinished)
+				return;
+
 			if (disp.Thread != Thread.CurrentThread)
 			{
 				disp.Invoke(priority, dotIt);
@@ -97,8 +100,8 @@ namespace VS_QuickNavigation.Utils
 				Int32 itemCount = this.Count;
 				_lock.ExitReadLock();
 
-				if (oldIndex >= itemCount |
-					newIndex >= itemCount |
+				if (oldIndex >= itemCount ||
+					newIndex >= itemCount ||
 					oldIndex == newIndex)
 					return;
 

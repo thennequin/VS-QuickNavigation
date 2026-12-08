@@ -35,6 +35,9 @@ namespace TinyJson
 
 		public static T FromJson<T>(this string json)
 		{
+			if (string.IsNullOrEmpty(json))
+				return default(T);
+
 			// Initialize, if needed, the ThreadStatic variables
 			if (propertyInfoCache == null) propertyInfoCache = new Dictionary<Type, Dictionary<string, PropertyInfo>>();
 			if (fieldInfoCache == null) fieldInfoCache = new Dictionary<Type, Dictionary<string, FieldInfo>>();
@@ -70,8 +73,11 @@ namespace TinyJson
 				{
 					if (appendEscapeCharacter)
 						stringBuilder.Append(json[i]);
-					stringBuilder.Append(json[i + 1]);
-					i++;//Skip next character as it is escaped
+					if (i + 1 < json.Length)
+					{
+						stringBuilder.Append(json[i + 1]);
+						i++;//Skip next character as it is escaped
+					}
 				}
 				else if (json[i] == '"')
 				{

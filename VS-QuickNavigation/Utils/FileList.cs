@@ -25,8 +25,7 @@ namespace VS_QuickNavigation
 					project.GetMkDocument(VSConstants.VSITEMID_ROOT, out projectName);
 					if (null != projectName)
 					{
-						projectName = projectName.Substring(projectName.LastIndexOf('\\') + 1);
-						projectName = projectName.Substring(0, projectName.LastIndexOf('.'));
+						projectName = Path.GetFileNameWithoutExtension(projectName);
 
 						files.AddRange(AllItemsInProject(project).Select(file => new FileData(file, projectName)));
 					}
@@ -40,15 +39,23 @@ namespace VS_QuickNavigation
 		{
 			get
 			{
-				IVsSolution solution = Common.Instance.GetService<SVsSolution>() as IVsSolution;
+				IVsSolution solution = Common.Instance.GetServiceAs<SVsSolution, IVsSolution>();
+				if (solution == null)
+					yield break;
+
 				IEnumHierarchies enumerator = null;
 				Guid guid = Guid.Empty;
 				solution.GetProjectEnum((uint)__VSENUMPROJFLAGS.EPF_LOADEDINSOLUTION, ref guid, out enumerator);
+				if (enumerator == null)
+					yield break;
+
 				IVsHierarchy[] hierarchy = new IVsHierarchy[1] { null };
 				uint fetched = 0;
 				for (enumerator.Reset(); enumerator.Next(1, hierarchy, out fetched) == VSConstants.S_OK && fetched == 1; /*nothing*/)
 				{
-					yield return (IVsProject)hierarchy[0];
+					IVsProject proj = hierarchy[0] as IVsProject;
+					if (proj != null)
+						yield return proj;
 				}
 			}
 		}
