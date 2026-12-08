@@ -17,16 +17,22 @@ namespace VS_QuickNavigation.Options
 		{
 			//base.SaveSettingsToStorage();
 
-			Common.Instance.Settings.ListedExtensionsString = ListedExtensions;
-			Common.Instance.Settings.SaveSettingsToStorage();
+			if (Common.Instance.Settings != null)
+			{
+				Common.Instance.Settings.ListedExtensionsString = ListedExtensions;
+				Common.Instance.Settings.SaveSettingsToStorage();
+			}
 		}
 
 		public override void LoadSettingsFromStorage()
 		{
 			//base.LoadSettingsFromStorage();
 
-			Common.Instance.Settings.LoadSettingsFromStorage();
-			ListedExtensions = Common.Instance.Settings.ListedExtensionsString;
+			if (Common.Instance.Settings != null)
+			{
+				Common.Instance.Settings.LoadSettingsFromStorage();
+				ListedExtensions = Common.Instance.Settings.ListedExtensionsString;
+			}
 		}
 
 		// Text Editor Extensions

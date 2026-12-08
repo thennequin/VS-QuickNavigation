@@ -63,50 +63,47 @@ namespace VS_QuickNavigation
 
 		public void SaveSettingsToStorage()
 		{
-			RegistryKey reg = null;
 			try
 			{
-				using (reg = Common.Instance.Package.UserRegistryRoot.OpenSubKey("VSQuickNavigation", true))
+				using (RegistryKey root = Common.Instance.Package.UserRegistryRoot)
 				{
-					
-					if (reg == null)
-					{
-						reg = Common.Instance.Package.UserRegistryRoot.CreateSubKey("VSQuickNavigation");
-					}
-					reg.SetValue("ListedExtensions", ListedExtensionsString);
+					if (root == null)
+						return;
 
+					using (RegistryKey reg = root.CreateSubKey("VSQuickNavigation"))
+					{
+						reg?.SetValue("ListedExtensions", ListedExtensionsString);
+					}
 				}
 			}
 			catch (Exception)
 			{
 				//ExceptionReporting.Report(exception);
 			}
-			finally
-			{
-				if (reg != null)
-				{
-					reg.Close();
-				}
-			}
 		}
 
 		public void LoadSettingsFromStorage()
 		{
-			RegistryKey reg = null;
 			try
 			{
-				using (reg = Common.Instance.Package.UserRegistryRoot.OpenSubKey("VSQuickNavigation"))
+				using (RegistryKey root = Common.Instance.Package.UserRegistryRoot)
 				{
-					if (reg != null)
+					if (root == null)
+						return;
+
+					using (RegistryKey reg = root.OpenSubKey("VSQuickNavigation"))
 					{
-						string value = Convert.ToString(reg.GetValue("ListedExtensions", null));
-						if (!string.IsNullOrEmpty(value))
+						if (reg != null)
 						{
-							ListedExtensionsString = value;
-						}
-						else
-						{
-							ListedExtensions = DefaultListedExtensions;
+							string value = Convert.ToString(reg.GetValue("ListedExtensions", null));
+							if (!string.IsNullOrEmpty(value))
+							{
+								ListedExtensionsString = value;
+							}
+							else
+							{
+								ListedExtensions = DefaultListedExtensions;
+							}
 						}
 					}
 				}
@@ -114,15 +111,6 @@ namespace VS_QuickNavigation
 			catch (Exception)
 			{
 				ListedExtensions = DefaultListedExtensions;
-				//TrayNotifications = true;
-				//ExceptionReporting.Report(exception);
-			}
-			finally
-			{
-				if (reg != null)
-				{
-					reg.Close();
-				}
 			}
 		}
 
@@ -140,9 +128,9 @@ namespace VS_QuickNavigation
 			{
 				return new string[] {
 					".vb",".cs",".resx",".resw",".xsd",".wsdl",".xaml",".xml",".htm",".html",".css",
-					".xsd",".aspx",".ascx",".asmx",".svc",".asax",".config",".asp",".asa",".cshtml",".vbhtml",
+					".aspx",".ascx",".asmx",".svc",".asax",".config",".asp",".asa",".cshtml",".vbhtml",
 					".xsl",".xslt",".dtd",
-					".c",".cpp",".cxx",".cc",".tli",".tlh",".h",".hh",".hpp",".hxx",".hh",".inl",".rc",".resx",".idl",".asm",".inc"
+					".c",".cpp",".cxx",".cc",".tli",".tlh",".h",".hh",".hpp",".hxx",".inl",".rc",".idl",".asm",".inc"
 				};
 			}
 		}
@@ -170,7 +158,14 @@ namespace VS_QuickNavigation
 			}
 			set
 			{
-				ListedExtensions = value.Replace("\r","").Split('\n').Where(ext => !string.IsNullOrEmpty(ext)).ToArray();
+				if (string.IsNullOrEmpty(value))
+				{
+					ListedExtensions = new string[0];
+				}
+				else
+				{
+					ListedExtensions = value.Replace("\r", "").Split('\n').Where(ext => !string.IsNullOrEmpty(ext)).ToArray();
+				}
 			}
 		}
 
