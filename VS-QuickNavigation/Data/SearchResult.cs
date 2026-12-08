@@ -7,13 +7,22 @@ namespace VS_QuickNavigation.Data
 {
 	class SearchResult
 	{
+		string mQuery;
+		string mSearchIn;
+		int mSplitIndex;
+		int mDoubleScoreIndex;
+		string mBeforeFormatted;
+		string mAfterFormatted;
+
 		public SearchResult(string sQuery, string sSearchIn, string[] sSplitLast = null, string beforeFormatted = null, string afterFormatted = null)
 		{
+			mQuery = sQuery;
+			mSearchIn = sSearchIn;
 			mBeforeFormatted = beforeFormatted;
 			mAfterFormatted = afterFormatted;
 
 			int splitIndex = -1;
-			if (sSplitLast != null)
+			if (sSplitLast != null && !string.IsNullOrEmpty(sSearchIn))
 			{
 				foreach (string sSplit in sSplitLast)
 				{
@@ -21,23 +30,24 @@ namespace VS_QuickNavigation.Data
 				}
 			}
 
-			Search(sQuery, sSearchIn, splitIndex, splitIndex);
+			mSplitIndex = splitIndex;
+			mDoubleScoreIndex = splitIndex;
+			SearchScore = StringScore.Search(sQuery, sSearchIn, null, mDoubleScoreIndex);
 			mSearchFormatted = null;
 		}
 
 		public SearchResult(string sQuery, string sSearchIn, int doubleScoreIndex, string beforeFormatted = null, string afterFormatted = null)
 		{
+			mQuery = sQuery;
+			mSearchIn = sSearchIn;
 			mBeforeFormatted = beforeFormatted;
 			mAfterFormatted = afterFormatted;
+			mSplitIndex = -1;
+			mDoubleScoreIndex = doubleScoreIndex;
 
-			Search(sQuery, sSearchIn, -1, doubleScoreIndex);
+			SearchScore = StringScore.Search(sQuery, sSearchIn, null, doubleScoreIndex);
 			mSearchFormatted = null;
 		}
-
-		List<Tuple<string, bool>> mFormatted = new List<Tuple<string, bool>>();
-		List<Tuple<string, bool>> mSubFormatted = new List<Tuple<string, bool>>();
-		string mBeforeFormatted;
-		string mAfterFormatted;
 
 		public int SearchScore { get; private set; }
 
@@ -53,31 +63,30 @@ namespace VS_QuickNavigation.Data
 			}
 		}
 
-		void Search(string sQuery, string sSearchIn, int splitIndex = -1, int doubleScoreIndex = -1)
-		{
-			List<StringScore.Match> matches = new List<StringScore.Match>();
-
-			SearchScore = StringScore.Search(sQuery, sSearchIn, matches, doubleScoreIndex);
-			if (splitIndex != -1)
-			{
-				StringScore.FormatMatches(sSearchIn, matches, mFormatted, splitIndex + 1);
-				StringScore.FormatMatches(sSearchIn, matches, mSubFormatted);
-			}
-			else
-			{
-				StringScore.FormatMatches(sSearchIn, matches, mFormatted);
-				mSubFormatted.Clear();
-			}
-		}
-
 		protected TextBlock mSearchFormatted;
 		public TextBlock SearchFormatted
 		{
 			get
 			{
-				if(mSearchFormatted == null)
+				if (mSearchFormatted == null)
 				{
 					mSearchFormatted = new TextBlock();
+
+					List<StringScore.Match> matches = new List<StringScore.Match>();
+					StringScore.Search(mQuery, mSearchIn, matches, mDoubleScoreIndex);
+
+					List<Tuple<string, bool>> formatted = new List<Tuple<string, bool>>();
+					List<Tuple<string, bool>> subFormatted = new List<Tuple<string, bool>>();
+
+					if (mSplitIndex != -1)
+					{
+						StringScore.FormatMatches(mSearchIn, matches, formatted, mSplitIndex + 1);
+						StringScore.FormatMatches(mSearchIn, matches, subFormatted);
+					}
+					else
+					{
+						StringScore.FormatMatches(mSearchIn, matches, formatted);
+					}
 
 					if (null != mBeforeFormatted)
 					{
@@ -85,19 +94,19 @@ namespace VS_QuickNavigation.Data
 						text.Tag = "N";
 						mSearchFormatted.Inlines.Add(text);
 					}
-					foreach (Tuple<string, bool> formatted in mFormatted)
+					foreach (Tuple<string, bool> part in formatted)
 					{
-						Run text = new Run(formatted.Item1);
-						text.Tag = formatted.Item2 ? "NHL" : "N";
+						Run text = new Run(part.Item1);
+						text.Tag = part.Item2 ? "NHL" : "N";
 						mSearchFormatted.Inlines.Add(text);
 					}
-					if (mSubFormatted.Count > 0)
+					if (subFormatted.Count > 0)
 					{
 						mSearchFormatted.Inlines.Add(new LineBreak());
-						foreach (Tuple<string, bool> formatted in mSubFormatted)
+						foreach (Tuple<string, bool> part in subFormatted)
 						{
-							Run text = new Run(formatted.Item1);
-							text.Tag = formatted.Item2 ? "SHL" : "S";
+							Run text = new Run(part.Item1);
+							text.Tag = part.Item2 ? "SHL" : "S";
 							mSearchFormatted.Inlines.Add(text);
 						}
 					}
@@ -108,7 +117,7 @@ namespace VS_QuickNavigation.Data
 						mSearchFormatted.Inlines.Add(text);
 					}
 				}
-				
+
 				return mSearchFormatted;
 			}
 		}
