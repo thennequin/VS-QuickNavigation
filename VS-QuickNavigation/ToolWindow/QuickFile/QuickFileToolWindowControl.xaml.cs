@@ -20,13 +20,26 @@ namespace VS_QuickNavigation
 
 		private List<FileData> mFiles;
 		private object mFileLocker = new object();
-		private CancellationTokenSource mToken;
-        private Task mTask;
+
+		private class SearchRequest
+		{
+			public int Id;
+			public string Query;
+			public List<FileData> Files;
+			public HashSet<string> Extensions;
+		}
+
+		private static readonly string[] sPathSeparators = { "\\", "/" };
+		private readonly object mSearchLock = new object();
+		private readonly AutoResetEvent mSearchSignal = new AutoResetEvent(false);
+		private SearchRequest mPendingSearch;
+		private int mSearchId;
+		private Thread mSearchThread;
 
         public event PropertyChangedEventHandler PropertyChanged;
 
 		private DeferredAction mDeferredRefresh;
-		const int c_RefreshDelay = 100;
+		const int c_RefreshDelay = 50;
 
 		protected virtual void OnPropertyChanged(string propertyName)
 		{
@@ -49,6 +62,11 @@ namespace VS_QuickNavigation
 			Common.Instance.SolutionWatcher.OnFilesChanged += OnFilesChanged;
 
 			mDeferredRefresh = DeferredAction.Create(RefreshResults);
+
+			mSearchThread = new Thread(SearchWorkerLoop);
+			mSearchThread.IsBackground = true;
+			mSearchThread.Name = "QuickFileSearchWorker";
+			mSearchThread.Start();
 
 			DataContext = this;
 
@@ -148,16 +166,6 @@ namespace VS_QuickNavigation
 
 		private void RefreshResults()
 		{
-			if (null != mToken)
-			{
-				try { mToken.Cancel(); } catch (Exception) { }
-			}
-
-			CancellationTokenSource previousToken = mToken;
-			mToken = new CancellationTokenSource();
-			CancellationTokenSource localToken = mToken;
-			Task previousTask = mTask;
-
 			string sSearch = textBox.Text;
 
 			List<FileData> filesSnapshot;
@@ -170,71 +178,111 @@ namespace VS_QuickNavigation
 				filesSnapshot = mFiles;
 			}
 
-			string[] exts = Common.Instance.Settings.ListedExtensions;
+			string[] exts = Common.Instance.Settings?.ListedExtensions ?? new string[0];
+			HashSet<string> extSet = new HashSet<string>(exts, StringComparer.OrdinalIgnoreCase);
 
-			mTask = Task.Factory.StartNew(() =>
+			int requestId = Interlocked.Increment(ref mSearchId);
+			lock (mSearchLock)
 			{
-				if (previousTask != null && !previousTask.IsCompleted)
+				mPendingSearch = new SearchRequest
 				{
-					try { previousTask.Wait(); } catch (Exception) { }
-				}
-				previousToken?.Dispose();
+					Id = requestId,
+					Query = sSearch,
+					Files = filesSnapshot,
+					Extensions = extSet
+				};
+			}
+			mSearchSignal.Set();
+		}
 
-				if (localToken.IsCancellationRequested)
-					return;
+		private void SearchWorkerLoop()
+		{
+			while (true)
+			{
+				mSearchSignal.WaitOne();
+
+				SearchRequest request;
+				lock (mSearchLock)
+				{
+					request = mPendingSearch;
+					mPendingSearch = null;
+				}
+
+				if (request == null || request.Id != Volatile.Read(ref mSearchId))
+				{
+					continue;
+				}
 
 				try
 				{
-					ParallelQuery<FileData> files;
-					if (mHistoryOnly || string.IsNullOrWhiteSpace(sSearch))
+					var sw = System.Diagnostics.Stopwatch.StartNew();
+					string sSearch = request.Query;
+					bool bEmptyQuery = string.IsNullOrWhiteSpace(sSearch);
+					int searchStringLen = bEmptyQuery ? 0 : sSearch.Length;
+					List<FileData> filesSnapshot = request.Files;
+					HashSet<string> extSet = request.Extensions;
+
+					List<SearchResultData<FileData>> matched = new List<SearchResultData<FileData>>();
+					int total = 0;
+					bool cancelled = false;
+
+					for (int i = 0; i < filesSnapshot.Count; ++i)
 					{
-						files = filesSnapshot
-							.AsParallel()
-							.WithCancellation(localToken.Token)
-							.Where(fileData => fileData.Status == FileStatus.Recent);
+						if ((i & 0xFF) == 0 && request.Id != Volatile.Read(ref mSearchId))
+						{
+							cancelled = true;
+							break;
+						}
+
+						FileData fileData = filesSnapshot[i];
+						if (mHistoryOnly || bEmptyQuery)
+						{
+							if (fileData.Status != FileStatus.Recent)
+							{
+								continue;
+							}
+						}
+						else
+						{
+							if (extSet.Count > 0 && !extSet.Contains(fileData.Extension))
+							{
+								continue;
+							}
+						}
+
+						total++;
+
+						SearchResultData<FileData> result = new SearchResultData<FileData>(fileData, sSearch, fileData.Path, sPathSeparators);
+						if (bEmptyQuery || result.SearchScore > searchStringLen)
+						{
+							matched.Add(result);
+						}
 					}
-					else
+
+					if (cancelled || request.Id != Volatile.Read(ref mSearchId))
 					{
-						files = filesSnapshot
-							.AsParallel()
-							.WithCancellation(localToken.Token)
-							.Where(fileData => exts.Any(ext => fileData.File.EndsWith(ext, StringComparison.OrdinalIgnoreCase)));
+						continue;
 					}
 
-					if (localToken.IsCancellationRequested)
-						return;
-
-					List<FileData> filteredFiles = files.ToList();
-					int total = filteredFiles.Count;
-
-					if (localToken.IsCancellationRequested)
-						return;
-
-					ParallelQuery<SearchResultData<FileData>> results = filteredFiles
-						.AsParallel()
-						.WithCancellation(localToken.Token)
-						.Select(fileData => new SearchResultData<FileData>(fileData, sSearch, fileData.Path, CommonUtils.ToArray<string>("\\", "/")));
-
-					if (!string.IsNullOrWhiteSpace(sSearch))
-					{
-						int searchStringLen = sSearch.Length;
-						results = results.Where(resultData => resultData.SearchScore > searchStringLen);
-					}
-
-					List<SearchResultData<FileData>> resultList = results
-						.OrderByDescending(fileData => fileData.SearchScore) // Sort by score
-						.ThenByDescending(fileData => fileData.Data.RecentIndex) // Sort by last access
+					List<SearchResultData<FileData>> resultList = matched
+						.OrderByDescending(fileData => fileData.SearchScore)
+						.ThenByDescending(fileData => fileData.Data.RecentIndex)
 						.Take(100)
 						.ToList();
 
-					if (localToken.IsCancellationRequested)
-						return;
+					if (request.Id != Volatile.Read(ref mSearchId))
+					{
+						continue;
+					}
 
 					int count = resultList.Count;
+					int capturedId = request.Id;
+					sw.Stop();
+					System.Diagnostics.Debug.WriteLine($"QuickNavigation: QuickFile search '{sSearch}' -> {count}/{total} in {sw.ElapsedMilliseconds} ms");
 
 					Action<IEnumerable> setMethod = (res) =>
 					{
-						if (localToken.IsCancellationRequested)
+						if (capturedId != Volatile.Read(ref mSearchId))
 							return;
 
 						listView.ItemsSource = res;
@@ -243,7 +291,7 @@ namespace VS_QuickNavigation
 						{
 							view.GroupDescriptions.Clear();
 
-							if (string.IsNullOrWhiteSpace(sSearch))
+							if (bEmptyQuery)
 							{
 								PropertyGroupDescription groupDescription = new PropertyGroupDescription("Data.StatusString");
 								view.GroupDescriptions.Add(groupDescription);
@@ -253,11 +301,10 @@ namespace VS_QuickNavigation
 						mQuickFileToolWindow.Title = string.Format("{0} [{1}/{2}]", mQuickFileToolWindow.mTitle, count, total);
 					};
 
-					Dispatcher.BeginInvoke(setMethod, resultList);
+					Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, setMethod, resultList);
 				}
-				catch (OperationCanceledException) { }
 				catch (Exception) { }
-			}, localToken.Token, TaskCreationOptions.None, TaskScheduler.Default);
+			}
 		}
 
 		private void listView_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
