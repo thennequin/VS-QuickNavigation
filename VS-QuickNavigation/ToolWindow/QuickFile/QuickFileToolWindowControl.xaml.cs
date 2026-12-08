@@ -44,8 +44,6 @@ namespace VS_QuickNavigation
 
 			mQuickFileToolWindow = oQuickFileToolWindow;
 
-			mQuickFileToolWindow.Closing += OnClosing;
-
 			mHistoryOnly = bHistoryOnly;
 
 			Common.Instance.SolutionWatcher.OnFilesChanged += OnFilesChanged;
@@ -66,11 +64,6 @@ namespace VS_QuickNavigation
 				mFiles = null;
 			}
 			mDeferredRefresh.Defer(0);
-		}
-
-		private void OnClosing(object sender, CancelEventArgs e)
-		{
-			Common.Instance.SolutionWatcher.OnFilesChanged -= OnFilesChanged;
 		}
 
 		private void OnFilesChanged()
@@ -97,15 +90,18 @@ namespace VS_QuickNavigation
 				}
 				else if (e.Key == System.Windows.Input.Key.Down)
 				{
-					if (listView.SelectedIndex == -1)
+					if (listView.Items.Count > 0)
 					{
-						listView.SelectedIndex = 1;
+						if (listView.SelectedIndex == -1)
+						{
+							listView.SelectedIndex = Math.Min(1, listView.Items.Count - 1);
+						}
+						else if (listView.SelectedIndex < listView.Items.Count - 1)
+						{
+							listView.SelectedIndex++;
+						}
+						listView.ScrollIntoView(listView.SelectedItem);
 					}
-					else
-					{
-						listView.SelectedIndex++;
-					}
-					listView.ScrollIntoView(listView.SelectedItem);
 					e.Handled = true;
 				}
 			}
@@ -146,106 +142,114 @@ namespace VS_QuickNavigation
 		{
 			if (null != mToken)
 			{
-				mToken.Cancel();
+				try { mToken.Cancel(); } catch (Exception) { }
 			}
 
+			CancellationTokenSource previousToken = mToken;
 			mToken = new CancellationTokenSource();
 			CancellationTokenSource localToken = mToken;
 			Task previousTask = mTask;
 
 			string sSearch = textBox.Text;
 
-			var uiContext = TaskScheduler.FromCurrentSynchronizationContext();
+			List<FileData> filesSnapshot;
+			lock (mFileLocker)
+			{
+				if (mFiles == null)
+				{
+					mFiles = Common.Instance.SolutionWatcher.Files.ToList();
+				}
+				filesSnapshot = mFiles;
+			}
+
+			string[] exts = Common.Instance.Settings.ListedExtensions;
+
 			mTask = Task.Factory.StartNew(() =>
 			{
 				if (previousTask != null && !previousTask.IsCompleted)
 				{
-					previousTask.Wait();
+					try { previousTask.Wait(); } catch (Exception) { }
 				}
+				previousToken?.Dispose();
 
 				if (localToken.IsCancellationRequested)
 					return;
 
-				lock (mFileLocker)
+				try
 				{
-					try
+					ParallelQuery<FileData> files;
+					if (mHistoryOnly || string.IsNullOrWhiteSpace(sSearch))
 					{
-						if (mFiles == null)
-						{
-							mFiles = Common.Instance.SolutionWatcher.Files.ToList();
-						}
+						files = filesSnapshot
+							.AsParallel()
+							.WithCancellation(localToken.Token)
+							.Where(fileData => fileData.Status == FileStatus.Recent);
+					}
+					else
+					{
+						files = filesSnapshot
+							.AsParallel()
+							.WithCancellation(localToken.Token)
+							.Where(fileData => exts.Any(ext => fileData.File.EndsWith(ext, StringComparison.OrdinalIgnoreCase)));
+					}
 
-						ParallelQuery<FileData> files = null;
-						if (mHistoryOnly || string.IsNullOrWhiteSpace(sSearch))
-						{
-							files = mFiles
-								.AsParallel()
-								.WithCancellation(localToken.Token)
-								.Where(fileData => fileData.Status == FileStatus.Recent);
-						}
-						else
-						{
-							string[] exts = Common.Instance.Settings.ListedExtensions;
+					if (localToken.IsCancellationRequested)
+						return;
 
-							files = mFiles
-								.AsParallel()
-								.WithCancellation(localToken.Token)
-								.Where(fileData => exts.Any(ext => fileData.File.EndsWith(ext, StringComparison.InvariantCultureIgnoreCase)));
-						}
-						//Common.Instance.SolutionWatcher.SetNeedRefresh();
+					List<FileData> filteredFiles = files.ToList();
+					int total = filteredFiles.Count;
 
+					if (localToken.IsCancellationRequested)
+						return;
+
+					ParallelQuery<SearchResultData<FileData>> results = filteredFiles
+						.AsParallel()
+						.WithCancellation(localToken.Token)
+						.Select(fileData => new SearchResultData<FileData>(fileData, sSearch, fileData.Path, CommonUtils.ToArray<string>("\\", "/")));
+
+					if (!string.IsNullOrWhiteSpace(sSearch))
+					{
+						int searchStringLen = sSearch.Length;
+						results = results.Where(resultData => resultData.SearchScore > searchStringLen);
+					}
+
+					List<SearchResultData<FileData>> resultList = results
+						.OrderByDescending(fileData => fileData.SearchScore) // Sort by score
+						.ThenByDescending(fileData => fileData.Data.RecentIndex) // Sort by last access
+						.Take(100)
+						.ToList();
+
+					if (localToken.IsCancellationRequested)
+						return;
+
+					int count = resultList.Count;
+
+					Action<IEnumerable> setMethod = (res) =>
+					{
 						if (localToken.IsCancellationRequested)
 							return;
 
-						int total = files.Count();
-
-						ParallelQuery<SearchResultData<FileData>> results = files
-							.Select(fileData => new SearchResultData<FileData>(fileData, sSearch, fileData.Path, CommonUtils.ToArray<string>("\\", "/")))
-							;
-
-						if (localToken.IsCancellationRequested)
-							return;
-
-						if (!string.IsNullOrWhiteSpace(sSearch))
+						listView.ItemsSource = res;
+						CollectionView view = (CollectionView)CollectionViewSource.GetDefaultView(listView.ItemsSource);
+						if (view != null)
 						{
-							int searchStringLen = sSearch.Length;
-							results = results.Where(resultData => resultData.SearchScore > searchStringLen);
-						}
-
-						results = results.OrderByDescending(fileData => fileData.SearchScore) // Sort by score
-							.ThenByDescending(fileData => fileData.Data.RecentIndex) // Sort by last access
-							.Take(100)
-							;
-
-						if (localToken.IsCancellationRequested)
-							return;
-
-						int count = results.Count();
-
-						if (localToken.IsCancellationRequested)
-							return;
-
-						Action<IEnumerable> setMethod = (res) =>
-						{
-							listView.ItemsSource = res;
-							CollectionView view = (CollectionView)CollectionViewSource.GetDefaultView(listView.ItemsSource);
 							view.GroupDescriptions.Clear();
 
 							if (string.IsNullOrWhiteSpace(sSearch))
 							{
 								PropertyGroupDescription groupDescription = new PropertyGroupDescription("Data.StatusString");
-
 								view.GroupDescriptions.Add(groupDescription);
 							}
+						}
 
-							mQuickFileToolWindow.Title = string.Format("{0} [{1}/{2}]", mQuickFileToolWindow.mTitle, count, total);
-						};
+						mQuickFileToolWindow.Title = string.Format("{0} [{1}/{2}]", mQuickFileToolWindow.mTitle, count, total);
+					};
 
-						Dispatcher.BeginInvoke(setMethod, results.ToList());
-					}
-					catch (Exception) { }
+					Dispatcher.BeginInvoke(setMethod, resultList);
 				}
-			}, localToken.Token, TaskCreationOptions.None, uiContext);
+				catch (OperationCanceledException) { }
+				catch (Exception) { }
+			}, localToken.Token, TaskCreationOptions.None, TaskScheduler.Default);
 		}
 
 		private void listView_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -262,18 +266,18 @@ namespace VS_QuickNavigation
 		private void OpenCurrentSelection()
 		{
 			mQuickFileToolWindow.Close();
-			int selectedIndex = listView.SelectedIndex;
-
-			if (selectedIndex == -1)
-				selectedIndex = 0;
-
-			if (listView.Items[selectedIndex] == null)
+			if (listView.Items.Count == 0)
 				return;
 
+			int selectedIndex = listView.SelectedIndex;
+
+			if (selectedIndex < 0 || selectedIndex >= listView.Items.Count)
+				selectedIndex = 0;
+
 			SearchResultData<FileData> results = listView.Items[selectedIndex] as SearchResultData<FileData>;
-			if( System.IO.File.Exists(results.Data.Path) )
+			if (results?.Data != null && System.IO.File.Exists(results.Data.Path))
 			{
-				EnvDTE.Window oWindow = Common.Instance.DTE2.ItemOperations.OpenFile(results.Data.Path);
+				EnvDTE.Window oWindow = Common.Instance.DTE2?.ItemOperations.OpenFile(results.Data.Path);
 				if (null != oWindow)
 				{
 					oWindow.Activate();

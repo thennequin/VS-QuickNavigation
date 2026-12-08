@@ -9,7 +9,11 @@ namespace VS_QuickNavigation
 	{
 		static public QuickReferencesToolWindow GetInstance()
 		{
-			QuickReferencesToolWindow oWindow = Common.Instance.Package.FindToolWindow(typeof(QuickReferencesToolWindow), 0, true) as QuickReferencesToolWindow;
+			QuickReferencesToolWindow oWindow = Common.Instance.Package?.FindToolWindow(typeof(QuickReferencesToolWindow), 0, true) as QuickReferencesToolWindow;
+			if (oWindow == null || oWindow.Frame == null)
+			{
+				return null;
+			}
 
 			IVsWindowFrame windowFrame = (IVsWindowFrame)oWindow.Frame;
 			Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(windowFrame.Show());
