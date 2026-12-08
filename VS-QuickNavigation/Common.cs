@@ -1,28 +1,35 @@
-﻿using Microsoft.VisualStudio.Shell.Interop;
+﻿using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+using System;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 
 namespace VS_QuickNavigation
 {
 	public class Common
 	{
-		private static Common instance;
+		private static readonly Lazy<Common> instance = new Lazy<Common>(() => new Common());
 
 		private Common()
 		{
-			ExtensionFolder = Path.GetDirectoryName(System.Uri.UnescapeDataString(
-				new System.UriBuilder(Assembly.GetExecutingAssembly().CodeBase).Path));
+			string assemblyLocation = Assembly.GetExecutingAssembly().Location;
+			if (!string.IsNullOrEmpty(assemblyLocation))
+			{
+				ExtensionFolder = Path.GetDirectoryName(assemblyLocation);
+			}
+			else
+			{
+				ExtensionFolder = Path.GetDirectoryName(Uri.UnescapeDataString(
+					new Uri(Assembly.GetExecutingAssembly().CodeBase).LocalPath));
+			}
 		}
 
 		public static Common Instance
 		{
 			get
 			{
-				if (instance == null)
-				{
-					instance = new Common();
-				}
-				return instance;
+				return instance.Value;
 			}
 		}
 
@@ -32,28 +39,38 @@ namespace VS_QuickNavigation
 		public IVsShell Shell { get; set; }
 		public IVsSolution Solution { get; set; }
 
-		public async System.Threading.Tasks.Task<R> GetServiceAsyncAs<T,R>()
+		public async Task<R> GetServiceAsyncAs<T, R>() where R : class
 		{
-			R service = (R)await Microsoft.VisualStudio.Shell.AsyncServiceProvider.GlobalProvider.GetServiceAsync(typeof(T));
-			if (service == null)
-				service = (R)await Package.GetServiceAsync(typeof(T));
-			return service;
+			object service = await AsyncServiceProvider.GlobalProvider.GetServiceAsync(typeof(T));
+			if (service == null && Package != null)
+			{
+				service = await Package.GetServiceAsync(typeof(T));
+			}
+			return service as R;
 		}
 
-        public async System.Threading.Tasks.Task<T> GetServiceAsync<T>()
-        {
-            return await GetServiceAsyncAs<T, T>();
-        }
-
-        public T GetService<T>()
-        {
-            return GetServiceAsyncAs<T, T>().Result;
-        }
-
-		public R GetServiceAs<T, R>()
+		public Task<T> GetServiceAsync<T>() where T : class
 		{
-            R service = GetServiceAsyncAs<T,R>().Result;
-			return service;
+			return GetServiceAsyncAs<T, T>();
+		}
+
+		public T GetService<T>() where T : class
+		{
+			return GetServiceAs<T, T>();
+		}
+
+		public R GetServiceAs<T, R>() where R : class
+		{
+			if (ThreadHelper.CheckAccess())
+			{
+				object service = Microsoft.VisualStudio.Shell.Package.GetGlobalService(typeof(T));
+				if (service != null)
+				{
+					return service as R;
+				}
+			}
+
+			return ThreadHelper.JoinableTaskFactory.Run(() => GetServiceAsyncAs<T, R>());
 		}
 
 		public SolutionWatcher SolutionWatcher { get; set; }
@@ -64,7 +81,7 @@ namespace VS_QuickNavigation
 		{
 			get
 			{
-				string dataFolder = ExtensionFolder + "\\Data";
+				string dataFolder = Path.Combine(ExtensionFolder, "Data");
 				if (!Directory.Exists(dataFolder))
 				{
 					Directory.CreateDirectory(dataFolder);
@@ -75,7 +92,7 @@ namespace VS_QuickNavigation
 
 		public void ShowOptionsPage()
 		{
-			Package.ShowOptionPage(typeof(Options.OptionsDialogPage));
+			Package?.ShowOptionPage(typeof(Options.OptionsDialogPage));
 		}
 	}
 }

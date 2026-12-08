@@ -66,21 +66,24 @@ namespace VS_QuickNavigation
 		{
 			await base.InitializeAsync(cancellationToken, progress);
 
-            // Switches to the UI thread in order to consume some services used in command initialization
-            await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+			var dte2 = await Common.Instance.GetServiceAsyncAs<SDTE, EnvDTE80.DTE2>();
+			var shell = await Common.Instance.GetServiceAsyncAs<SVsShell, IVsShell>();
+			var solution = await Common.Instance.GetServiceAsyncAs<SVsSolution, IVsSolution2>();
 
-            Common.Instance.DTE2 = Common.Instance.GetService<SDTE>() as EnvDTE80.DTE2;
-            Common.Instance.Shell = Common.Instance.GetService<SVsShell>() as IVsShell;
-            Common.Instance.Solution = Common.Instance.GetService<SVsSolution>() as IVsSolution2;
-            Common.Instance.Settings = new Settings();
+			// Switches to the UI thread in order to consume some services used in command initialization
+			await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
-            //Common.Instance.Settings.Refresh();
+			Common.Instance.DTE2 = dte2;
+			Common.Instance.Shell = shell;
+			Common.Instance.Solution = solution;
+			Common.Instance.Settings = new Settings();
+
 			Common.Instance.Settings.LoadSettingsFromStorage();
 
-            Utils.CTagsGenerator.CTagsTask.CreateInstance();
-            Common.Instance.SolutionWatcher = new SolutionWatcher();
+			Utils.CTagsGenerator.CTagsTask.CreateInstance();
+			Common.Instance.SolutionWatcher = new SolutionWatcher();
 
-            QuickFileCommand.Initialize(this);
+			QuickFileCommand.Initialize(this);
 			QuickHistoryCommand.Initialize(this);
 			QuickMethodCommand.Initialize(this);
 			QuickSymbolCommand.Initialize(this);
@@ -88,24 +91,26 @@ namespace VS_QuickNavigation
 			QuickReferencesCommand.Initialize(this);
 			QuickPasteCommand.Initialize(this);
 			QuickCleanCommand.Initialize(this);
-
-			//ShowOptionPage(typeof(Options.OptionsDialogPage));
 		}
 
 		protected override void Dispose(bool disposing)
 		{
+			if (disposing)
+			{
+				QuickPasteCommand.Dispose(this);
+
+				if (Common.Instance.SolutionWatcher != null)
+				{
+					Common.Instance.SolutionWatcher.Dispose();
+					Common.Instance.SolutionWatcher = null;
+				}
+				if (Utils.CTagsGenerator.CTagsTask.GetInstance() != null)
+				{
+					Utils.CTagsGenerator.CTagsTask.GetInstance().Dispose();
+				}
+			}
+
 			base.Dispose(disposing);
-
-			QuickPasteCommand.Dispose(this);
-
-			if (Common.Instance.SolutionWatcher != null)
-			{
-				Common.Instance.SolutionWatcher.Dispose();
-			}
-			if (Utils.CTagsGenerator.CTagsTask.GetInstance() != null)
-			{
-				Utils.CTagsGenerator.CTagsTask.GetInstance().Dispose();
-			}
 		}
 
 		#endregion Package Members
