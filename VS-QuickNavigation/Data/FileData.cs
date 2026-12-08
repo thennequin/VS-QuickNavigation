@@ -23,13 +23,24 @@ namespace VS_QuickNavigation.Data
 				Projects.Add(project);
 			}
 
-			Icon = FileIcon.GetIcon(Path);
-
 			Status = FileStatus.Solution;
 			LastSymbolsGeneration = DateTime.MinValue;
 		}
 
-		public BitmapSource Icon { get; private set; }
+		private BitmapSource mIcon;
+		private bool mIconLoaded;
+		public BitmapSource Icon
+		{
+			get
+			{
+				if (!mIconLoaded)
+				{
+					mIconLoaded = true;
+					mIcon = FileIcon.GetIcon(Path);
+				}
+				return mIcon;
+			}
+		}
 		public string File { get; private set; }
 		public string Path { get; private set; }
 
