@@ -16,15 +16,15 @@ namespace VS_QuickNavigation.Data
 	{
 		public FileData(string file, string project = null)
 		{
-			Path = file;
-			File = file.Substring(file.LastIndexOf('\\') + 1);
+			Path = file ?? string.Empty;
+			File = string.IsNullOrEmpty(Path) ? string.Empty : System.IO.Path.GetFileName(Path);
 			if (null != project)
 			{
 				Projects.Add(project);
 			}
-			
-			Icon = FileIcon.GetIcon(file);
-			
+
+			Icon = FileIcon.GetIcon(Path);
+
 			Status = FileStatus.Solution;
 			LastSymbolsGeneration = DateTime.MinValue;
 		}
@@ -37,11 +37,12 @@ namespace VS_QuickNavigation.Data
 		public HashSet<string> Projects { get; private set; } = new HashSet<string>();
 
 		private string mProjectsString;
+		private int mProjectsStringCount = -1;
 		public string ProjectsString
 		{
 			get
 			{
-				if (mProjectsString == null)
+				if (mProjectsString == null || mProjectsStringCount != Projects.Count)
 				{
 					StringBuilder sb = new StringBuilder();
 					foreach (string project in Projects)
@@ -53,6 +54,7 @@ namespace VS_QuickNavigation.Data
 						sb.Append(project);
 					}
 					mProjectsString = sb.ToString();
+					mProjectsStringCount = Projects.Count;
 				}
 				return mProjectsString;
 			}
@@ -75,15 +77,18 @@ namespace VS_QuickNavigation.Data
 
 		public void SetSymbols(IEnumerable<SymbolData> newSymbols, DateTime? symbolsGenerationTime = null)
 		{
-			Symbols = newSymbols;
-			LastSymbolsGeneration = symbolsGenerationTime.HasValue ? symbolsGenerationTime.Value : System.IO.File.GetLastWriteTime(Path);
-			if (null != Symbols)
+			List<SymbolData> symbolList = newSymbols != null ? newSymbols.ToList() : null;
+			if (null != symbolList)
 			{
-				foreach (SymbolData symbol in Symbols)
+				foreach (SymbolData symbol in symbolList)
 				{
 					symbol.AssociatedFile = this;
 				}
 			}
+			Symbols = symbolList;
+			LastSymbolsGeneration = symbolsGenerationTime.HasValue
+				? symbolsGenerationTime.Value
+				: (System.IO.File.Exists(Path) ? System.IO.File.GetLastWriteTime(Path) : DateTime.MinValue);
 		}
 	}
 }
