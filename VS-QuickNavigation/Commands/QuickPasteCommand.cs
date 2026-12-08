@@ -66,95 +66,81 @@ namespace VS_QuickNavigation
 
 		class ClipboardForm : System.Windows.Forms.Form
 		{
-			[DllImport("User32.dll")]
-			protected static extern int SetClipboardViewer(int hWndNewViewer);
+			[DllImport("user32.dll", SetLastError = true)]
+			[return: MarshalAs(UnmanagedType.Bool)]
+			private static extern bool AddClipboardFormatListener(IntPtr hwnd);
 
-			[DllImport("User32.dll", CharSet = CharSet.Auto)]
-			public static extern bool ChangeClipboardChain(IntPtr hWndRemove, IntPtr hWndNewNext);
-
-			[DllImport("user32.dll", CharSet = CharSet.Auto)]
-			public static extern int SendMessage(IntPtr hwnd, int wMsg, IntPtr wParam, IntPtr lParam);
-
-			[DllImport("user32.dll")]
-			static extern IntPtr GetActiveWindow();
+			[DllImport("user32.dll", SetLastError = true)]
+			[return: MarshalAs(UnmanagedType.Bool)]
+			private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
 			[DllImport("user32.dll")]
-			public static extern IntPtr GetWindowThreadProcessId(IntPtr hWnd, out uint ProcessId);
+			private static extern IntPtr GetForegroundWindow();
+
+			[DllImport("user32.dll")]
+			public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint ProcessId);
 
 			// defined in winuser.h
-			const int WM_DRAWCLIPBOARD = 0x308;
-			const int WM_CHANGECBCHAIN = 0x030D;
+			const int WM_CLIPBOARDUPDATE = 0x031D;
 
-			IntPtr m_hNextClipboardViewer;
-
+			bool m_bListening;
 			List<string> m_oCopyHistory;
 
 			public ClipboardForm(List<string> oCopyHistory)
 			{
 				m_oCopyHistory = oCopyHistory;
-				m_hNextClipboardViewer = (IntPtr)SetClipboardViewer((int)this.Handle);
+				m_bListening = AddClipboardFormatListener(this.Handle);
 			}
 
 			protected override void WndProc(ref System.Windows.Forms.Message m)
 			{
-				switch (m.Msg)
+				if (m.Msg == WM_CLIPBOARDUPDATE)
 				{
-					case WM_DRAWCLIPBOARD:
-						try
+					try
+					{
+						bool bActive = Common.Instance.Settings == null || !Common.Instance.Settings.WatchOnlyVsClipboard;
+						if (bActive == false)
 						{
-							bool bActive = !Common.Instance.Settings.WatchOnlyVsClipboard;
-							if (bActive == false)
+							IntPtr activeWindow = GetForegroundWindow();
+							uint activeProcess = 0;
+							if (activeWindow != IntPtr.Zero)
 							{
-								IntPtr activeWindow = GetActiveWindow();
-								uint activeProcess;
 								GetWindowThreadProcessId(activeWindow, out activeProcess);
-								bActive = System.Diagnostics.Process.GetCurrentProcess().Id == (int)activeProcess;
 							}
+							bActive = System.Diagnostics.Process.GetCurrentProcess().Id == (int)activeProcess;
+						}
 
-							if (bActive && System.Windows.Clipboard.ContainsText())
+						if (bActive && System.Windows.Clipboard.ContainsText())
+						{
+							string sText = System.Windows.Clipboard.GetText();
+							if (!string.IsNullOrEmpty(sText))
 							{
-								string sText = System.Windows.Clipboard.GetText();
-								if (string.IsNullOrEmpty(sText) == false)
-								{
-									while (m_oCopyHistory.Contains(sText))
-										m_oCopyHistory.Remove(sText);
+								while (m_oCopyHistory.Contains(sText))
+									m_oCopyHistory.Remove(sText);
 
-									m_oCopyHistory.Insert(0, sText);
-									while (m_oCopyHistory.Count > 10)
-									{
-										m_oCopyHistory.RemoveAt(m_oCopyHistory.Count - 1);
-									}
+								m_oCopyHistory.Insert(0, sText);
+								while (m_oCopyHistory.Count > 10)
+								{
+									m_oCopyHistory.RemoveAt(m_oCopyHistory.Count - 1);
 								}
 							}
 						}
-						catch (Exception) { }
-
-						if (m_hNextClipboardViewer.ToInt64() != 0)
-						{
-							SendMessage(m_hNextClipboardViewer, m.Msg, m.WParam, m.LParam);
-						}
-						break;
-
-					case WM_CHANGECBCHAIN:
-						if (m.WParam == m_hNextClipboardViewer)
-						{
-							m_hNextClipboardViewer = m.LParam;
-						}
-						else if (m_hNextClipboardViewer.ToInt64() != 0)
-						{
-							SendMessage(m_hNextClipboardViewer, m.Msg, m.WParam, m.LParam);
-						}
-						break;
-
-					default:
-						base.WndProc(ref m);
-						break;
+					}
+					catch (Exception) { }
+				}
+				else
+				{
+					base.WndProc(ref m);
 				}
 			}
 
 			public void PreDispose()
 			{
-				ChangeClipboardChain(this.Handle, m_hNextClipboardViewer);
+				if (m_bListening && this.IsHandleCreated)
+				{
+					RemoveClipboardFormatListener(this.Handle);
+					m_bListening = false;
+				}
 			}
 		}
 
@@ -199,10 +185,14 @@ namespace VS_QuickNavigation
 
 			Instance.m_oClipboardForm.PreDispose();
 			Instance.m_oClipboardForm.Dispose();
+			Instance.m_oClipboardForm = null;
 		}
 
 		private void OpenPasteMenu(object sender, EventArgs e)
 		{
+			if (m_oCopyHistory.Count == 0)
+				return;
+
 			System.Windows.Point oPoint;
 			if (CommonUtils.GetActiveDocumentCursorScreenPos(out oPoint, true))
 			{
@@ -264,17 +254,17 @@ namespace VS_QuickNavigation
 					{
 						System.Windows.Clipboard.SetDataObject(copy);
 
-						if (Common.Instance.DTE2.ActiveDocument != null)
+						if (Common.Instance.DTE2?.ActiveDocument != null)
 						{
-							if (Common.Instance.DTE2.ActiveDocument.Selection is EnvDTE.TextSelection)
+							EnvDTE.TextSelection selection = Common.Instance.DTE2.ActiveDocument.Selection as EnvDTE.TextSelection;
+							if (selection != null)
 							{
-								((EnvDTE.TextSelection)Common.Instance.DTE2.ActiveDocument.Selection).Paste();
+								selection.Paste();
 							}
 						}
 					}
-					catch(Exception)
+					catch (Exception)
 					{
-						System.Threading.Thread.Sleep(50);
 					}
 				}
 			}
