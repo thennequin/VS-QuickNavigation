@@ -12,6 +12,7 @@ namespace VS_QuickNavigation.Utils
 	/// </summary>
 	public class DeferredAction : IDisposable
 	{
+		private readonly object locker = new object();
 		private Timer timer;
 
 		/// <summary>
@@ -34,7 +35,11 @@ namespace VS_QuickNavigation.Utils
 		{
 			this.timer = new Timer(new TimerCallback(delegate
 			{
-				Application.Current.Dispatcher.Invoke(action);
+				var dispatcher = Application.Current?.Dispatcher;
+				if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+				{
+					dispatcher.BeginInvoke(action);
+				}
 			}));
 		}
 
@@ -47,18 +52,27 @@ namespace VS_QuickNavigation.Utils
 		/// </param>
 		public void Defer(int milliseconds)
 		{
-			// Fire action when time elapses (with no subsequent calls).
-			this.timer.Change(TimeSpan.FromMilliseconds(milliseconds), TimeSpan.FromMilliseconds(-1));
+			lock (locker)
+			{
+				if (this.timer != null)
+				{
+					// Fire action when time elapses (with no subsequent calls).
+					this.timer.Change(TimeSpan.FromMilliseconds(milliseconds), TimeSpan.FromMilliseconds(-1));
+				}
+			}
 		}
 
 		#region IDisposable Members
 
 		public void Dispose()
 		{
-			if (this.timer != null)
+			lock (locker)
 			{
-				this.timer.Dispose();
-				this.timer = null;
+				if (this.timer != null)
+				{
+					this.timer.Dispose();
+					this.timer = null;
+				}
 			}
 		}
 

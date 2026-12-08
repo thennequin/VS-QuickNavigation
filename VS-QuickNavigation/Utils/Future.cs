@@ -8,18 +8,18 @@ using System.Threading.Tasks;
 
 namespace VS_QuickNavigation.Utils
 {
-	public class Future<T>
+	public class Future<T> : IDisposable
 	{
 		T m_oResults;
-		bool m_bCompleted;
-		ManualResetEvent m_oMre;
+		volatile bool m_bCompleted;
+		ManualResetEventSlim m_oMre;
 
 		public Action<Future<T>> Callback;
 
 		public Future()
 		{
 			m_bCompleted = false;
-			m_oMre = new ManualResetEvent(false);
+			m_oMre = new ManualResetEventSlim(false);
 		}
 
 		public void SetResults(T oResults)
@@ -27,13 +27,14 @@ namespace VS_QuickNavigation.Utils
 			m_oResults = oResults;
 			m_bCompleted = true;
 			m_oMre.Set();
-			if (Callback != null)
-				Callback(this);
+			var callback = Callback;
+			if (callback != null)
+				callback(this);
 		}
 
 		public void Wait()
 		{
-			m_oMre.WaitOne();
+			m_oMre.Wait();
 		}
 
 		public T Result
@@ -51,19 +52,24 @@ namespace VS_QuickNavigation.Utils
 				return m_bCompleted;
 			}
 		}
+
+		public void Dispose()
+		{
+			m_oMre.Dispose();
+		}
 	}
 
-	public class FutureList<T> : IEnumerable<Future<T>>
+	public class FutureList<T> : IEnumerable<Future<T>>, IDisposable
 	{
 		List<Future<T>> m_lFutures;
 		int m_iCompleted;
-		Semaphore m_oSemaphore;
+		SemaphoreSlim m_oSemaphore;
 
 		public FutureList()
 		{
 			m_lFutures = new List<Future<T>>();
 			m_iCompleted = 0;
-			m_oSemaphore = new Semaphore(0, int.MaxValue);
+			m_oSemaphore = new SemaphoreSlim(0);
 		}
 
 		public void Add(Future<T> oResult)
@@ -72,13 +78,21 @@ namespace VS_QuickNavigation.Utils
 			{
 				oResult.Callback = OnFutureCallback;
 				m_lFutures.Add(oResult);
+				if (oResult.IsCompleted)
+				{
+					OnFutureCallback(oResult);
+				}
 			}
 		}
 
 		void OnFutureCallback(Future<T> oResult)
 		{
-			m_iCompleted++;
-			m_oSemaphore.Release();
+			Interlocked.Increment(ref m_iCompleted);
+			try
+			{
+				m_oSemaphore.Release();
+			}
+			catch (ObjectDisposedException) { }
 		}
 
 		public List<Future<T>> GetList()
@@ -88,7 +102,20 @@ namespace VS_QuickNavigation.Utils
 
 		public void WaitAny()
 		{
-			m_oSemaphore.WaitOne();
+			m_oSemaphore.Wait();
+		}
+
+		public bool WaitAny(CancellationToken cancellationToken)
+		{
+			try
+			{
+				m_oSemaphore.Wait(cancellationToken);
+				return true;
+			}
+			catch (OperationCanceledException)
+			{
+				return false;
+			}
 		}
 
 		public void WaitAll()
@@ -111,8 +138,7 @@ namespace VS_QuickNavigation.Utils
 		{
 			get
 			{
-				//return m_lFutures.Count(f => f.IsCompleted);
-				return m_iCompleted;
+				return Volatile.Read(ref m_iCompleted);
 			}
 		}
 
@@ -124,6 +150,15 @@ namespace VS_QuickNavigation.Utils
 		IEnumerator IEnumerable.GetEnumerator()
 		{
 			return m_lFutures.GetEnumerator();
+		}
+
+		public void Dispose()
+		{
+			m_oSemaphore.Dispose();
+			foreach (Future<T> oResult in m_lFutures)
+			{
+				oResult.Dispose();
+			}
 		}
 	}
 }
