@@ -22,9 +22,10 @@ namespace VS_QuickNavigation.Data
 			{
 				if (value <= 0)
 				{
-					throw new ArgumentException("MaxHistory need to be superior to 1");
+					throw new ArgumentException("MaxHistory must be greater than 0");
 				}
 				mMaxHistory = value;
+				Trim();
 			}
 		}
 
@@ -54,7 +55,7 @@ namespace VS_QuickNavigation.Data
 		{
 			while (mHistory.Count > mMaxHistory)
 			{
-				mHistory.RemoveAt(mHistory.Count - 1);
+				mHistory.RemoveAt(0);
 			}
 		}
 
