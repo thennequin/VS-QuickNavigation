@@ -63,16 +63,24 @@ namespace VS_QuickNavigation
 			{
 				mFiles = null;
 			}
-			mDeferredRefresh.Defer(0);
+			RefreshResults();
 		}
 
 		private void OnFilesChanged()
 		{
-			if (IsVisible)
+			lock (mFileLocker)
 			{
-				OnPropertyChanged("FileHeader");
-				mDeferredRefresh.Defer(0);
+				mFiles = null;
 			}
+
+			Dispatcher.BeginInvoke(new Action(() =>
+			{
+				if (IsVisible)
+				{
+					OnPropertyChanged("FileHeader");
+					mDeferredRefresh.Defer(0);
+				}
+			}));
 		}
 
 		private void textBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -155,7 +163,7 @@ namespace VS_QuickNavigation
 			List<FileData> filesSnapshot;
 			lock (mFileLocker)
 			{
-				if (mFiles == null)
+				if (mFiles == null || mFiles.Count == 0)
 				{
 					mFiles = Common.Instance.SolutionWatcher.Files.ToList();
 				}

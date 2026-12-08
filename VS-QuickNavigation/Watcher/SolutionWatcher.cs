@@ -46,7 +46,7 @@ namespace VS_QuickNavigation
 			mRunningDocumentTable = new RunningDocumentTable();
 			mRunningDocumentTableCookie = mRunningDocumentTable.Advise(this);
 
-			mTimer = new System.Timers.Timer(1500f);
+			mTimer = new System.Timers.Timer(300f);
 			mTimer.AutoReset = false;
 			mTimer.Elapsed += OnRefreshFileListTimer;
 
@@ -55,16 +55,55 @@ namespace VS_QuickNavigation
 				mFileHistory.MaxHistory = Common.Instance.Settings.MaxFileHistory;
 			}
 
-			if (Common.Instance.DTE2?.Solution != null && Common.Instance.DTE2.Solution.IsOpen)
-			{
-				mSolutionLoaded = true;
-			}
+			mSolutionLoaded = IsSolutionFullyLoaded();
 
 			RefreshOpenHistory();
 
 			OnFilesChanged += RefreshSymbolDatabase;
 
-			TriggeringRefreshFileList();
+			if (mSolutionLoaded)
+			{
+				TriggerImmediateRefreshFileList();
+			}
+		}
+
+		bool IsSolutionFullyLoaded()
+		{
+			ThreadHelper.ThrowIfNotOnUIThread();
+
+			if (Common.Instance.Solution != null)
+			{
+				object isLoaded;
+				if (Common.Instance.Solution.GetProperty((int)__VSPROPID4.VSPROPID_IsSolutionFullyLoaded, out isLoaded) == VSConstants.S_OK &&
+					isLoaded is bool)
+				{
+					return (bool)isLoaded;
+				}
+			}
+
+			return Common.Instance.DTE2?.Solution != null && Common.Instance.DTE2.Solution.IsOpen;
+		}
+
+		void TriggerImmediateRefreshFileList()
+		{
+			if (mDisposed)
+			{
+				return;
+			}
+
+			mTimer?.Stop();
+
+			var dispatcher = System.Windows.Application.Current?.Dispatcher;
+			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+			{
+				dispatcher.BeginInvoke(new Action(() =>
+				{
+					if (!mDisposed)
+					{
+						RefreshFileList();
+					}
+				}), System.Windows.Threading.DispatcherPriority.Background);
+			}
 		}
 
 		public void TriggeringRefreshFileList()
@@ -252,6 +291,10 @@ namespace VS_QuickNavigation
 
 		int IVsSolutionEvents.OnAfterOpenSolution(object pUnkReserved, int fNewSolution)
 		{
+			if (IsSolutionFullyLoaded())
+			{
+				OnSolutionFullyLoaded();
+			}
 			return VSConstants.S_OK;
 		}
 
@@ -321,8 +364,14 @@ namespace VS_QuickNavigation
 
 		int IVsSolutionLoadEvents.OnAfterBackgroundSolutionLoadComplete()
 		{
-			mSolutionLoaded = true;
 			System.Diagnostics.Debug.WriteLine("OnAfterBackgroundSolutionLoadComplete");
+			OnSolutionFullyLoaded();
+			return VSConstants.S_OK;
+		}
+
+		void OnSolutionFullyLoaded()
+		{
+			mSolutionLoaded = true;
 			lock (mFilesLock)
 			{
 				mFiles.Clear();
@@ -330,8 +379,7 @@ namespace VS_QuickNavigation
 			mLoadedDatabaseSolution = null;
 			mNeedRefresh = true;
 			RefreshOpenHistory();
-			TriggeringRefreshFileList();
-			return VSConstants.S_OK;
+			TriggerImmediateRefreshFileList();
 		}
 		#endregion
 
@@ -387,9 +435,16 @@ namespace VS_QuickNavigation
 		{
 			ThreadHelper.ThrowIfNotOnUIThread();
 
+			mTimer?.Stop();
+
 			if (mDisposed || Common.Instance.DTE2?.Solution == null || !Common.Instance.DTE2.Solution.IsOpen)
 			{
 				return;
+			}
+
+			if (!mSolutionLoaded)
+			{
+				mSolutionLoaded = IsSolutionFullyLoaded();
 			}
 
 			EnvDTE.StatusBar sbar = Common.Instance.DTE2.StatusBar;
@@ -409,17 +464,12 @@ namespace VS_QuickNavigation
 
 				if (!mTokenFileList.Token.IsCancellationRequested)
 				{
-					string solutionFileName = Common.Instance.DTE2.Solution.FileName;
-					if (!string.IsNullOrEmpty(solutionFileName) &&
-						!string.Equals(mLoadedDatabaseSolution, solutionFileName, StringComparison.OrdinalIgnoreCase))
-					{
-						ReadSymbolDatabase(GetSymbolsDatabasePath(solutionFileName));
-						mLoadedDatabaseSolution = solutionFileName;
-					}
-
 					RefreshHistoryFileList();
 
-					mNeedRefresh = false;
+					if (mSolutionLoaded)
+					{
+						mNeedRefresh = false;
+					}
 					OnFilesChanged?.Invoke();
 				}
 			}
@@ -507,7 +557,7 @@ namespace VS_QuickNavigation
 				return;
 			}
 
-			IEnumerable<FileData> solutionFiles = GetSolutionsFiles(cancelToken);
+			List<KeyValuePair<string, string>> solutionFiles = GetSolutionFileEntries(cancelToken);
 
 			if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
 			{
@@ -529,40 +579,41 @@ namespace VS_QuickNavigation
 
 				HashSet<string> clearedProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-				foreach (FileData file in solutionFiles)
+				foreach (KeyValuePair<string, string> entry in solutionFiles)
 				{
 					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
 					{
 						return;
 					}
 
-					if (string.IsNullOrEmpty(file.Path))
+					string filePath = entry.Key;
+					if (string.IsNullOrEmpty(filePath))
 					{
 						continue;
 					}
 
 					FileData target;
-					if (!updatedFiles.TryGetValue(file.Path, out target))
+					if (!updatedFiles.TryGetValue(filePath, out target))
 					{
-						if (mFiles.TryGetValue(file.Path, out target))
+						if (mFiles.TryGetValue(filePath, out target))
 						{
-							updatedFiles[file.Path] = target;
+							updatedFiles[filePath] = target;
 						}
 						else
 						{
-							target = new FileData(file.Path, null);
-							updatedFiles[file.Path] = target;
+							target = new FileData(filePath, null);
+							updatedFiles[filePath] = target;
 						}
 					}
 
-					if (clearedProjects.Add(file.Path))
+					if (clearedProjects.Add(filePath))
 					{
 						target.Projects.Clear();
 					}
 
-					foreach (string project in file.Projects)
+					if (!string.IsNullOrEmpty(entry.Value))
 					{
-						target.Projects.Add(project);
+						target.Projects.Add(entry.Value);
 					}
 				}
 
@@ -570,21 +621,31 @@ namespace VS_QuickNavigation
 			}
 		}
 
-		public static IEnumerable<FileData> GetSolutionsFiles(CancellationToken? cancelToken = null)
+		static List<KeyValuePair<string, string>> GetSolutionFileEntries(CancellationToken? cancelToken = null)
 		{
+			List<KeyValuePair<string, string>> newFiles = new List<KeyValuePair<string, string>>();
 			if (Common.Instance.DTE2?.Solution == null)
 			{
-				return new FileData[0];
+				return newFiles;
 			}
 
-			IEnumerable<EnvDTE.Project> projects = GetProjects(Common.Instance.DTE2.Solution, cancelToken).ToArray();
-			if (null != projects)
+			foreach (EnvDTE.Project project in GetProjects(Common.Instance.DTE2.Solution, cancelToken))
 			{
-				List<FileData> newFiles = new List<FileData>();
+				if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
+				{
+					break;
+				}
 
-				IEnumerable<EnvDTE.ProjectItem> files = GetProjectsFiles(projects, cancelToken).ToArray();
+				string projectName = null;
+				try { projectName = project.Name; } catch (Exception) { }
 
-				foreach (EnvDTE.ProjectItem file in files)
+				EnvDTE.ProjectItems projectItems = null;
+				try { projectItems = project.ProjectItems; } catch (Exception) { }
+
+				short preferredIndex = 0;
+				bool indexResolved = false;
+
+				foreach (EnvDTE.ProjectItem file in GetProjectItemsFiles(projectItems, cancelToken))
 				{
 					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
 					{
@@ -599,27 +660,55 @@ namespace VS_QuickNavigation
 						}
 
 						string filePath = null;
-						try
+						if (indexResolved)
 						{
-							filePath = file.FileNames[1];
+							try { filePath = file.FileNames[preferredIndex]; } catch (Exception) { }
 						}
-						catch (Exception)
+						else
 						{
-							try { filePath = file.FileNames[0]; } catch (Exception) { }
+							try
+							{
+								filePath = file.FileNames[0];
+								if (!string.IsNullOrEmpty(filePath))
+								{
+									preferredIndex = 0;
+									indexResolved = true;
+								}
+							}
+							catch (Exception) { }
+
+							if (!indexResolved)
+							{
+								try
+								{
+									filePath = file.FileNames[1];
+									if (!string.IsNullOrEmpty(filePath))
+									{
+										preferredIndex = 1;
+										indexResolved = true;
+									}
+								}
+								catch (Exception) { }
+							}
 						}
 
 						if (!string.IsNullOrEmpty(filePath))
 						{
-							string projectName = null;
-							try { projectName = file.ContainingProject?.Name; } catch (Exception) { }
-							newFiles.Add(new FileData(filePath, projectName));
+							newFiles.Add(new KeyValuePair<string, string>(filePath, projectName));
 						}
 					}
 					catch (Exception) { }
 				}
-				return newFiles;
 			}
-			return new FileData[0];
+
+			return newFiles;
+		}
+
+		public static IEnumerable<FileData> GetSolutionsFiles(CancellationToken? cancelToken = null)
+		{
+			return GetSolutionFileEntries(cancelToken)
+				.Select(entry => new FileData(entry.Key, entry.Value))
+				.ToList();
 		}
 
 		static IEnumerable<EnvDTE.Project> GetProjects(EnvDTE.Solution solution, CancellationToken? cancelToken = null)
@@ -661,6 +750,7 @@ namespace VS_QuickNavigation
 			if (kind != EnvDTEEmbed.ProjectKinds.vsProjectKindSolutionFolder)
 			{
 				yield return project;
+				yield break;
 			}
 
 			EnvDTE.ProjectItems projectItems = null;
@@ -691,24 +781,7 @@ namespace VS_QuickNavigation
 			}
 		}
 
-		static IEnumerable<EnvDTE.ProjectItem> GetProjectsFiles(IEnumerable<EnvDTE.Project> projects, CancellationToken? cancelToken = null)
-		{
-			foreach (EnvDTE.Project project in projects)
-			{
-				EnvDTE.ProjectItems items = null;
-				try { items = project.ProjectItems; } catch (Exception) { }
-
-				foreach (EnvDTE.ProjectItem projectItem in GetProjectItemsFiles(items, cancelToken))
-				{
-					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-					{
-						break;
-					}
-
-					yield return projectItem;
-				}
-			}
-		}
+		static readonly string sPhysicalFileKind = VSConstants.GUID_ItemType_PhysicalFile.ToString("B");
 
 		static IEnumerable<EnvDTE.ProjectItem> GetProjectItemsFiles(EnvDTE.ProjectItems projectItems, CancellationToken? cancelToken = null)
 		{
@@ -727,8 +800,10 @@ namespace VS_QuickNavigation
 				string kindStr = null;
 				try { kindStr = projectItem.Kind; } catch (Exception) { }
 
-				Guid itemKind;
-				if (!string.IsNullOrEmpty(kindStr) && Guid.TryParse(kindStr, out itemKind) && itemKind == VSConstants.GUID_ItemType_PhysicalFile)
+				bool isPhysicalFile = !string.IsNullOrEmpty(kindStr) &&
+					string.Equals(kindStr, sPhysicalFileKind, StringComparison.OrdinalIgnoreCase);
+
+				if (isPhysicalFile)
 				{
 					yield return projectItem;
 				}
@@ -736,24 +811,9 @@ namespace VS_QuickNavigation
 				EnvDTE.ProjectItems childItems = null;
 				try { childItems = projectItem.ProjectItems; } catch (Exception) { }
 
-				foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(childItems, cancelToken))
+				if (childItems != null)
 				{
-					if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
-					{
-						break;
-					}
-
-					yield return subProjectItem;
-				}
-
-				EnvDTE.Project subProj = null;
-				try { subProj = projectItem.SubProject; } catch (Exception) { }
-				if (subProj != null)
-				{
-					EnvDTE.ProjectItems subProjItems = null;
-					try { subProjItems = subProj.ProjectItems; } catch (Exception) { }
-
-					foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(subProjItems, cancelToken))
+					foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(childItems, cancelToken))
 					{
 						if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
 						{
@@ -761,6 +821,27 @@ namespace VS_QuickNavigation
 						}
 
 						yield return subProjectItem;
+					}
+				}
+
+				if (!isPhysicalFile)
+				{
+					EnvDTE.Project subProj = null;
+					try { subProj = projectItem.SubProject; } catch (Exception) { }
+					if (subProj != null)
+					{
+						EnvDTE.ProjectItems subProjItems = null;
+						try { subProjItems = subProj.ProjectItems; } catch (Exception) { }
+
+						foreach (EnvDTE.ProjectItem subProjectItem in GetProjectItemsFiles(subProjItems, cancelToken))
+						{
+							if (cancelToken.HasValue && cancelToken.Value.IsCancellationRequested)
+							{
+								break;
+							}
+
+							yield return subProjectItem;
+						}
 					}
 				}
 			}
@@ -992,6 +1073,18 @@ namespace VS_QuickNavigation
 					try { oPreviousTask.Wait(); } catch (Exception) { }
 				}
 				oPreviousToken?.Dispose();
+
+				if (oToken.IsCancellationRequested || mDisposed)
+				{
+					return;
+				}
+
+				if (!string.IsNullOrEmpty(solutionFileName) &&
+					!string.Equals(mLoadedDatabaseSolution, solutionFileName, StringComparison.OrdinalIgnoreCase))
+				{
+					ReadSymbolDatabase(dbPath);
+					mLoadedDatabaseSolution = solutionFileName;
+				}
 
 				List<string> lToGenerate = new List<string>();
 
