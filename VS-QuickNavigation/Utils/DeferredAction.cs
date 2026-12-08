@@ -1,9 +1,6 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
 
 namespace VS_QuickNavigation.Utils
 {
@@ -12,8 +9,9 @@ namespace VS_QuickNavigation.Utils
 	/// </summary>
 	public class DeferredAction : IDisposable
 	{
-		private readonly object locker = new object();
-		private Timer timer;
+		private readonly Action action;
+		private DispatcherTimer timer;
+		private bool disposed;
 
 		/// <summary>
 		/// Creates a new DeferredAction.
@@ -33,14 +31,23 @@ namespace VS_QuickNavigation.Utils
 
 		private DeferredAction(Action action)
 		{
-			this.timer = new Timer(new TimerCallback(delegate
+			this.action = action;
+			var dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+			this.timer = new DispatcherTimer(DispatcherPriority.Input, dispatcher);
+			this.timer.Tick += OnTick;
+		}
+
+		private void OnTick(object sender, EventArgs e)
+		{
+			if (this.timer != null)
 			{
-				var dispatcher = Application.Current?.Dispatcher;
-				if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
-				{
-					dispatcher.BeginInvoke(action);
-				}
-			}));
+				this.timer.Stop();
+			}
+
+			if (!this.disposed)
+			{
+				this.action();
+			}
 		}
 
 		/// <summary>
@@ -52,13 +59,43 @@ namespace VS_QuickNavigation.Utils
 		/// </param>
 		public void Defer(int milliseconds)
 		{
-			lock (locker)
+			if (this.disposed || this.timer == null)
 			{
-				if (this.timer != null)
+				return;
+			}
+
+			var dispatcher = this.timer.Dispatcher;
+			if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+			{
+				return;
+			}
+
+			Action schedule = () =>
+			{
+				if (this.disposed || this.timer == null)
 				{
-					// Fire action when time elapses (with no subsequent calls).
-					this.timer.Change(TimeSpan.FromMilliseconds(milliseconds), TimeSpan.FromMilliseconds(-1));
+					return;
 				}
+
+				this.timer.Stop();
+				if (milliseconds <= 0)
+				{
+					dispatcher.BeginInvoke(DispatcherPriority.Input, this.action);
+				}
+				else
+				{
+					this.timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+					this.timer.Start();
+				}
+			};
+
+			if (dispatcher.CheckAccess())
+			{
+				schedule();
+			}
+			else
+			{
+				dispatcher.BeginInvoke(DispatcherPriority.Input, schedule);
 			}
 		}
 
@@ -66,13 +103,12 @@ namespace VS_QuickNavigation.Utils
 
 		public void Dispose()
 		{
-			lock (locker)
+			this.disposed = true;
+			if (this.timer != null)
 			{
-				if (this.timer != null)
-				{
-					this.timer.Dispose();
-					this.timer = null;
-				}
+				this.timer.Stop();
+				this.timer.Tick -= OnTick;
+				this.timer = null;
 			}
 		}
 
