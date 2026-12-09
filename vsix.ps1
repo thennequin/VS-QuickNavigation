@@ -21,7 +21,7 @@ function Vsix-ChangeBuildNumber {
 	"Updating assembly build version..." | Write-Host
 
 	$assemblyContent = Get-Content $assemblyFilePath
-	$assemblyContent = $assemblyContent -replace "public const string Version = ""(\d.\d)""", "public const string Version = ""$version""";
+	$assemblyContent = $assemblyContent -replace "public const string Version = ""(\d+\.\d+(?:\.\d+)*)""", "public const string Version = ""$version""";
 	Set-Content $assemblyFilePath $assemblyContent
 
 	if (Get-Command Update-AppveyorBuild -errorAction SilentlyContinue)
