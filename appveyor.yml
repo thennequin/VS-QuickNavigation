@@ -1,11 +1,11 @@
-os: Visual Studio 2022
+image: Visual Studio 2022
 
 configuration: Release
 
 platform: Any CPU
 
-before_build: 
-  - msbuild /t:Restore VS-QuickNavigation.sln
+before_build:
+  - msbuild /t:Restore VS-QuickNavigation.sln /v:minimal /nologo
   - ps: . .\vsix.ps1
   - ps: Vsix-ChangeBuildNumber
 
