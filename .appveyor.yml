@@ -5,7 +5,7 @@ configuration: Release
 platform: Any CPU
 
 before_build: 
-  - nuget restore
+  - msbuild /t:Restore VS-QuickNavigation.sln
   - ps: . .\vsix.ps1
   - ps: Vsix-ChangeBuildNumber
 
