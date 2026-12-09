@@ -1,0 +1,44 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Restore NuGet packages
+        run: msbuild /t:Restore VS-QuickNavigation.sln /v:minimal /nologo
+
+      - name: Update VSIX build version
+        id: version
+        shell: pwsh
+        run: |
+          . .\vsix.ps1
+          Vsix-ChangeBuildNumber
+
+      - name: Build Release
+        run: msbuild VS-QuickNavigation.sln /t:Build /p:Configuration=Release /p:Platform="Any CPU" /p:DeployExtension=false /v:minimal /nologo
+
+      - name: Upload VSIX & PDB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: VS-QuickNavigation-${{ steps.version.outputs.version }}
+          path: |
+            VS-QuickNavigation/bin/Release/VS-QuickNavigation.vsix
+            VS-QuickNavigation/obj/Release/VS-QuickNavigation.pdb
+          if-no-files-found: error

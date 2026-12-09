@@ -1,8 +1,8 @@
 # VS-QuickNavigation
 
-[![Build status](https://ci.appveyor.com/api/projects/status/h3nckf2ygn0oymue?svg=true)](https://ci.appveyor.com/project/thennequin/vs-quicknavigation)
+[![Build](https://github.com/thennequin/VS-QuickNavigation/actions/workflows/build.yml/badge.svg)](https://github.com/thennequin/VS-QuickNavigation/actions/workflows/build.yml)
 
-[Download the latest development build](https://ci.appveyor.com/api/projects/thennequin/vs-quicknavigation/artifacts/VS-QuickNavigation/bin/Release/VS-QuickNavigation.vsix?branch=universal-ctags)
+[Download the latest development build](https://github.com/thennequin/VS-QuickNavigation/actions/workflows/build.yml)
 
 Visual Studio plugins for a fast navigation between files and methods.
 
