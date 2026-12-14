@@ -197,7 +197,7 @@ namespace VS_QuickNavigation.Utils
 
 		static public IEnumerable<SymbolData> GeneratorFromFile(string filePath)
 		{
-			return GeneratorFromFiles(CommonUtils.ToArray<string>(filePath));
+			return GeneratorFromFiles(CommonUtils.ToArray<string>(filePath), null, null, highPriority: true);
 		}
 
 		static void UpdateStatusBar(Action<EnvDTE.StatusBar> action)
@@ -254,7 +254,7 @@ namespace VS_QuickNavigation.Utils
 			}
 		}
 
-		static public IEnumerable<SymbolData> GeneratorFromFiles(IEnumerable<string> filePaths, Action<int, int> progressAction = null, CancellationTokenSource oCancellationToken = null)
+		static public IEnumerable<SymbolData> GeneratorFromFiles(IEnumerable<string> filePaths, Action<int, int> progressAction = null, CancellationTokenSource oCancellationToken = null, bool highPriority = false)
 		{
 			CTagsTask task = CTagsTask.GetInstance();
 			if (task == null || filePaths == null)
@@ -262,7 +262,7 @@ namespace VS_QuickNavigation.Utils
 				return Enumerable.Empty<SymbolData>();
 			}
 
-			using (FutureList<IEnumerable<SymbolData>> oFutures = task.AddFiles(filePaths))
+			using (FutureList<IEnumerable<SymbolData>> oFutures = task.AddFiles(filePaths, highPriority))
 			{
 				int iFileCount = oFutures.Count();
 				CancellationToken token = oCancellationToken != null ? oCancellationToken.Token : CancellationToken.None;
@@ -477,7 +477,7 @@ namespace VS_QuickNavigation.Utils
 				return oResults;
 			}
 
-			public FutureList<IEnumerable<SymbolData>> AddFiles(IEnumerable<string> sFiles)
+			public FutureList<IEnumerable<SymbolData>> AddFiles(IEnumerable<string> sFiles, bool highPriority = false)
 			{
 				FutureList<IEnumerable<SymbolData>> oResults = new FutureList<IEnumerable<SymbolData>>();
 				if (sFiles == null || m_lThreads.Count == 0)
@@ -485,9 +485,11 @@ namespace VS_QuickNavigation.Utils
 
 				lock (m_sFilesToParse)
 				{
-					HashSet<string> existing = new HashSet<string>(
-						m_sFilesToParse.Where(f => f != null && f.sFile != null).Select(f => f.sFile),
-						StringComparer.OrdinalIgnoreCase);
+					HashSet<string> existing = highPriority
+						? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+						: new HashSet<string>(
+							m_sFilesToParse.Where(f => f != null && f.sFile != null).Select(f => f.sFile),
+							StringComparer.OrdinalIgnoreCase);
 
 					int added = 0;
 					foreach (string sFile in sFiles)
@@ -499,7 +501,14 @@ namespace VS_QuickNavigation.Utils
 
 						File oFile = new File { sFile = sFile, oResults = new Future<IEnumerable<SymbolData>>() };
 						oResults.Add(oFile.oResults);
-						m_sFilesToParse.Add(oFile);
+						if (highPriority)
+						{
+							m_sFilesToParse.Insert(added, oFile);
+						}
+						else
+						{
+							m_sFilesToParse.Add(oFile);
+						}
 						added++;
 					}
 
