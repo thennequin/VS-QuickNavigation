@@ -72,6 +72,8 @@
         <ListView x:Name="listView"
                   VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
                   SelectionMode="Single"
+                  VirtualizingPanel.IsVirtualizing="True"
+                  VirtualizingPanel.VirtualizationMode="Recycling"
                   KeyDown="listView_KeyDown" KeyUp="listView_KeyDown"
                   MouseDoubleClick="listView_MouseDoubleClick"
                   SelectionChanged="listView_SelectionChanged"

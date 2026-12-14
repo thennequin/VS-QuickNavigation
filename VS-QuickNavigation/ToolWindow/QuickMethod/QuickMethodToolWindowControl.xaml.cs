@@ -1,12 +1,11 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Windows.Controls;
 using VS_QuickNavigation.Data;
-using System.Linq;
 using VS_QuickNavigation.Utils;
-using System.Collections;
-using System.Threading.Tasks;
 
 namespace VS_QuickNavigation
 {
@@ -46,7 +45,7 @@ namespace VS_QuickNavigation
 					{
 						mControl.mSupportedSymbolTypes &= ~Type;
 					}
-					mControl.RefreshResults();
+					mControl.mDeferredRefresh.Defer(0);
 				}
 			}
 
@@ -75,19 +74,38 @@ namespace VS_QuickNavigation
 			}
 		}
 
+		private class SearchRequest
+		{
+			public int Id;
+			public int SessionId;
+			public string Query;
+			public ESymbolType SupportedTypes;
+			public List<FileData> SolutionFiles;
+			public List<SymbolData> DocumentSymbols;
+			public bool DocumentSaved;
+			public string DocumentFullName;
+			public string UnsavedDocumentContent;
+			public string DocumentExtension;
+		}
+
 		private QuickMethodToolWindow mQuickMethodToolWindow;
 		private bool mSearchInSolution;
 		private ESymbolType mSupportedSymbolTypes;
 		private ESymbolType mDefaultSupportedSymbolTypes;
 		private object mSymbolLocker = new object();
-		private IEnumerable<SymbolData> mSymbols = null;
-		private CancellationTokenSource mToken;
-		private Task mTask;
+		private List<SymbolData> mSymbols = null;
+		private int mSessionId;
+		private readonly object mSearchLock = new object();
+		private readonly AutoResetEvent mSearchSignal = new AutoResetEvent(false);
+		private SearchRequest mPendingSearch;
+		private int mSearchId;
+		private Thread mSearchThread;
 		private DeferredAction mDeferredRefresh;
 		private List<SymbolTypeWrapper> mSymbolTypeWrappers;
 		private bool mUpdatingSupportedSymbolTypeCheckboxes = false;
 
-		const int c_RefreshDelay = 100;
+		const int c_RefreshDelay = 50;
+		const int c_MaxResults = 200;
 
 		public IEnumerable<SymbolTypeWrapper> SuportedSymbolTypes
 		{
@@ -115,9 +133,31 @@ namespace VS_QuickNavigation
 
 			mDeferredRefresh = DeferredAction.Create(RefreshResults);
 
+			mSearchThread = new Thread(SearchWorkerLoop);
+			mSearchThread.IsBackground = true;
+			mSearchThread.Name = "QuickMethodSearchWorker";
+			mSearchThread.Start();
+
+			if (mSearchInSolution && Common.Instance.SolutionWatcher != null)
+			{
+				Common.Instance.SolutionWatcher.OnFilesChanged += OnFilesChanged;
+				Common.Instance.SolutionWatcher.OnSymbolsChanged += OnFilesChanged;
+			}
+
 			DataContext = this;
 
 			textBox.Focus();
+		}
+
+		private void OnFilesChanged()
+		{
+			Dispatcher.BeginInvoke(new Action(() =>
+			{
+				if (IsVisible)
+				{
+					mDeferredRefresh.Defer(0);
+				}
+			}));
 		}
 
 		public void RefreshContent()
@@ -125,8 +165,9 @@ namespace VS_QuickNavigation
 			lock (mSymbolLocker)
 			{
 				mSymbols = null;
+				mSessionId++;
 			}
-			mDeferredRefresh.Defer(0);
+			RefreshResults();
 		}
 
 		private void textBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -197,126 +238,240 @@ namespace VS_QuickNavigation
 
 		private void RefreshResults()
 		{
-			if (null != mToken)
-			{
-				try { mToken.Cancel(); } catch (Exception) { }
-			}
-
-			CancellationTokenSource previousToken = mToken;
-			mToken = new CancellationTokenSource();
-			CancellationTokenSource localToken = mToken;
-			Task previousTask = mTask;
-
 			string sSearch = textBox.Text;
 			ESymbolType supportedTypes = mSupportedSymbolTypes;
 
-			// Read DTE ActiveDocument / SolutionWatcher snapshot on UI thread
-			EnvDTE.Document activeDoc = null;
 			List<FileData> solutionFiles = null;
+			List<SymbolData> documentSymbols = null;
+			bool docSaved = false;
+			string docFullName = null;
+			string unsavedContent = null;
+			string docExtension = null;
+			int sessionId;
+
 			if (mSearchInSolution)
 			{
-				solutionFiles = Common.Instance.SolutionWatcher.Files.ToList();
+				sessionId = 0;
+				solutionFiles = Common.Instance.SolutionWatcher?.Files.ToList() ?? new List<FileData>();
 			}
 			else
 			{
 				lock (mSymbolLocker)
 				{
-					if (mSymbols == null)
+					sessionId = mSessionId;
+					documentSymbols = mSymbols;
+				}
+
+				if (documentSymbols == null)
+				{
+					EnvDTE.Document activeDoc = Common.Instance.DTE2?.ActiveDocument;
+					if (activeDoc != null)
 					{
-						activeDoc = Common.Instance.DTE2?.ActiveDocument;
-						if (activeDoc != null)
+						docFullName = activeDoc.FullName;
+						docSaved = activeDoc.Saved;
+						if (!docSaved)
 						{
-							mSymbols = CTagsGenerator.GeneratorFromDocument(activeDoc)?.ToList();
+							EnvDTE.TextDocument textDoc = activeDoc.Object("TextDocument") as EnvDTE.TextDocument;
+							if (textDoc != null)
+							{
+								unsavedContent = textDoc.StartPoint.CreateEditPoint().GetText(textDoc.EndPoint);
+								docExtension = string.IsNullOrEmpty(docFullName) ? string.Empty : System.IO.Path.GetExtension(docFullName);
+							}
 						}
 					}
 				}
 			}
 
-			mTask = Task.Run(() =>
+			int requestId = Interlocked.Increment(ref mSearchId);
+			lock (mSearchLock)
 			{
-				if (previousTask != null && !previousTask.IsCompleted)
+				mPendingSearch = new SearchRequest
 				{
-					try { previousTask.Wait(); } catch (Exception) { }
-				}
-				previousToken?.Dispose();
+					Id = requestId,
+					SessionId = sessionId,
+					Query = sSearch,
+					SupportedTypes = supportedTypes,
+					SolutionFiles = solutionFiles,
+					DocumentSymbols = documentSymbols,
+					DocumentSaved = docSaved,
+					DocumentFullName = docFullName,
+					UnsavedDocumentContent = unsavedContent,
+					DocumentExtension = docExtension
+				};
+			}
+			mSearchSignal.Set();
+		}
 
-				if (localToken.IsCancellationRequested)
-					return;
+		private void SearchWorkerLoop()
+		{
+			while (true)
+			{
+				mSearchSignal.WaitOne();
+
+				SearchRequest request;
+				lock (mSearchLock)
+				{
+					request = mPendingSearch;
+					mPendingSearch = null;
+				}
+
+				if (request == null || request.Id != Volatile.Read(ref mSearchId))
+				{
+					continue;
+				}
 
 				try
 				{
+					var sw = System.Diagnostics.Stopwatch.StartNew();
+					string sSearch = request.Query;
+					bool bEmptyQuery = string.IsNullOrWhiteSpace(sSearch);
+					int searchStringLen = bEmptyQuery ? 0 : sSearch.Length;
+					ESymbolType supportedTypes = request.SupportedTypes;
+
 					IEnumerable<SymbolData> sourceSymbols;
 					if (mSearchInSolution)
 					{
-						sourceSymbols = solutionFiles
+						sourceSymbols = request.SolutionFiles
 							.Where(file => file != null && file.Symbols != null)
 							.SelectMany(file => file.Symbols);
 					}
 					else
 					{
-						lock (mSymbolLocker)
+						List<SymbolData> docSymbols = request.DocumentSymbols;
+						if (docSymbols == null)
 						{
-							sourceSymbols = mSymbols;
+							lock (mSymbolLocker)
+							{
+								if (mSessionId == request.SessionId && mSymbols != null)
+								{
+									docSymbols = mSymbols;
+								}
+							}
 						}
+
+						if (docSymbols == null)
+						{
+							if (request.DocumentSaved && !string.IsNullOrEmpty(request.DocumentFullName) && System.IO.File.Exists(request.DocumentFullName))
+							{
+								docSymbols = CTagsGenerator.GeneratorFromFile(request.DocumentFullName)?.ToList();
+							}
+							else if (request.UnsavedDocumentContent != null)
+							{
+								docSymbols = CTagsGenerator.GeneratorFromString(request.UnsavedDocumentContent, request.DocumentExtension)?.ToList();
+							}
+
+							if (docSymbols != null)
+							{
+								lock (mSymbolLocker)
+								{
+									if (mSessionId == request.SessionId && mSymbols == null)
+									{
+										mSymbols = docSymbols;
+									}
+								}
+							}
+						}
+
+						sourceSymbols = docSymbols;
 					}
 
 					if (sourceSymbols == null)
 					{
-						Dispatcher.BeginInvoke(new Action(() =>
+						int emptyCapturedId = request.Id;
+						Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
 						{
-							if (localToken.IsCancellationRequested)
+							if (emptyCapturedId != Volatile.Read(ref mSearchId))
 								return;
 							listView.ItemsSource = null;
 							mQuickMethodToolWindow.Title = string.Format("{0} [0/0]", mQuickMethodToolWindow.mTitle);
 						}));
-						return;
+						continue;
 					}
 
-					List<SymbolData> filteredSymbols = sourceSymbols
-						.AsParallel()
-						.WithCancellation(localToken.Token)
-						.Where(symbol => (symbol.Type & supportedTypes) != 0)
-						.ToList();
+					List<SearchResultData<SymbolData>> matched = new List<SearchResultData<SymbolData>>();
+					int total = 0;
+					bool cancelled = false;
+					int index = 0;
 
-					int total = filteredSymbols.Count;
-
-					if (localToken.IsCancellationRequested)
-						return;
-
-					ParallelQuery<SearchResultData<SymbolData>> results = filteredSymbols
-						.AsParallel()
-						.WithCancellation(localToken.Token)
-						.Select(symbolData => new SearchResultData<SymbolData>(symbolData, sSearch, symbolData.ScopePretty + symbolData.TemplatedSymbol, symbolData.ScopePretty.Length, symbolData.TypeRef + " ", symbolData.Parameters));
-
-					if (!string.IsNullOrWhiteSpace(sSearch))
+					foreach (SymbolData symbolData in sourceSymbols)
 					{
-						int searchStringLen = sSearch.Length;
-						results = results.Where(resultData => resultData.SearchScore > searchStringLen);
+						if ((index & 0xFF) == 0 && request.Id != Volatile.Read(ref mSearchId))
+						{
+							cancelled = true;
+							break;
+						}
+						index++;
+
+						if (symbolData == null || (symbolData.Type & supportedTypes) == 0)
+						{
+							continue;
+						}
+
+						total++;
+
+						string scopePretty = symbolData.ScopePretty;
+						string templatedSymbol = symbolData.TemplatedSymbol;
+						string beforeFormatted = symbolData.TypeRef != null ? symbolData.TypeRef + " " : null;
+						SearchResultData<SymbolData> result = new SearchResultData<SymbolData>(
+							symbolData,
+							sSearch,
+							scopePretty + templatedSymbol,
+							scopePretty.Length,
+							beforeFormatted,
+							symbolData.Parameters);
+
+						if (bEmptyQuery || result.SearchScore > searchStringLen)
+						{
+							matched.Add(result);
+						}
 					}
 
-					List<SearchResultData<SymbolData>> resultList = results
-						.OrderByDescending(resultData => resultData.SearchScore)
-						.ThenByDescending(resultData => resultData.Data.TemplatedSymbol)
-						.ToList();
+					if (cancelled || request.Id != Volatile.Read(ref mSearchId))
+					{
+						continue;
+					}
 
-					if (localToken.IsCancellationRequested)
-						return;
+					int matchedCount = matched.Count;
+					IEnumerable<SearchResultData<SymbolData>> ordered;
+					if (bEmptyQuery && !mSearchInSolution)
+					{
+						ordered = matched.OrderBy(resultData => resultData.Data.StartLine);
+					}
+					else
+					{
+						ordered = matched
+							.OrderByDescending(resultData => resultData.SearchScore)
+							.ThenBy(resultData => resultData.Data.TemplatedSymbol);
+					}
 
-					int count = resultList.Count;
+					if (mSearchInSolution)
+					{
+						ordered = ordered.Take(c_MaxResults);
+					}
+
+					List<SearchResultData<SymbolData>> resultList = ordered.ToList();
+
+					if (request.Id != Volatile.Read(ref mSearchId))
+					{
+						continue;
+					}
+
+					int capturedId = request.Id;
+					sw.Stop();
+					System.Diagnostics.Debug.WriteLine($"QuickNavigation: QuickMethod search '{sSearch}' -> {matchedCount}/{total} (shown {resultList.Count}) in {sw.ElapsedMilliseconds} ms");
 
 					Action<IEnumerable> setMethod = (res) =>
 					{
-						if (localToken.IsCancellationRequested)
+						if (capturedId != Volatile.Read(ref mSearchId))
 							return;
 
 						listView.ItemsSource = res;
-						mQuickMethodToolWindow.Title = string.Format("{0} [{1}/{2}]", mQuickMethodToolWindow.mTitle, count, total);
+						mQuickMethodToolWindow.Title = string.Format("{0} [{1}/{2}]", mQuickMethodToolWindow.mTitle, matchedCount, total);
 					};
-					Dispatcher.BeginInvoke(setMethod, resultList);
+					Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, setMethod, resultList);
 				}
-				catch (OperationCanceledException) { }
 				catch (Exception) { }
-			}, localToken.Token);
+			}
 		}
 
 		private void OpenCurrentSelection()
@@ -367,7 +522,7 @@ namespace VS_QuickNavigation
 						SymbolTypeWrapper oSymbolTypeWrapper = oCheckbox.DataContext as SymbolTypeWrapper;
 						mSupportedSymbolTypes = oSymbolTypeWrapper.Type;
 						UpdateTypeCheckboxes();
-						RefreshResults();
+						mDeferredRefresh.Defer(0);
 					}
 				}
 				mUpdatingSupportedSymbolTypeCheckboxes = false;
@@ -396,7 +551,7 @@ namespace VS_QuickNavigation
 							}
 						}
 						UpdateTypeCheckboxes();
-						RefreshResults();
+						mDeferredRefresh.Defer(0);
 					}
 				}
 				mUpdatingSupportedSymbolTypeCheckboxes = false;
@@ -415,7 +570,7 @@ namespace VS_QuickNavigation
 		{
 			mSupportedSymbolTypes = mDefaultSupportedSymbolTypes;
 			UpdateTypeCheckboxes();
-			RefreshResults();
+			mDeferredRefresh.Defer(0);
 		}
 	}
 }
