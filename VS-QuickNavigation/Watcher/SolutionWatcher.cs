@@ -206,7 +206,11 @@ namespace VS_QuickNavigation
 			FileData fileData = GetFileDataByPath(sFile);
 			if (null != fileData)
 			{
-				fileData.GenerateSymbols();
+				System.Threading.Tasks.Task.Run(() =>
+				{
+					fileData.GenerateSymbols();
+					OnSymbolsChanged?.Invoke();
+				});
 			}
 			return VSConstants.S_OK;
 		}
@@ -385,6 +389,9 @@ namespace VS_QuickNavigation
 
 		public delegate void FilesChanged();
 		public event FilesChanged OnFilesChanged;
+
+		public delegate void SymbolsChanged();
+		public event SymbolsChanged OnSymbolsChanged;
 
 		bool mNeedRefresh = true;
 
@@ -1145,6 +1152,7 @@ namespace VS_QuickNavigation
 					{
 						ReadSymbolDatabase(dbPath);
 						mLoadedDatabaseSolution = solutionFileName;
+						OnSymbolsChanged?.Invoke();
 					}
 
 					List<string> lToGenerate = new List<string>();
@@ -1215,6 +1223,7 @@ namespace VS_QuickNavigation
 
 						if (!oToken.IsCancellationRequested && !mDisposed)
 						{
+							OnSymbolsChanged?.Invoke();
 							WriteSymbolDatabase(dbPath, filesSnapshot);
 						}
 					}
