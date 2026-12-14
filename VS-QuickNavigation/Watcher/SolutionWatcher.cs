@@ -14,12 +14,15 @@ using VS_QuickNavigation.Utils;
 
 namespace VS_QuickNavigation
 {
-	public class SolutionWatcher : IVsSolutionEvents, IVsSolutionLoadEvents, IVsRunningDocTableEvents, IDisposable
+	public class SolutionWatcher : IVsSolutionEvents, IVsSolutionLoadEvents, IVsRunningDocTableEvents, IVsTrackProjectDocumentsEvents2, IDisposable
 	{
 		uint mSolutionCookie;
 
 		RunningDocumentTable mRunningDocumentTable;
 		uint mRunningDocumentTableCookie;
+
+		IVsTrackProjectDocuments2 mTrackProjectDocuments;
+		uint mTrackProjectDocumentsCookie;
 
 		CancellationTokenSource mTokenFileList;
 		CancellationTokenSource mTokenSymbolList;
@@ -45,6 +48,12 @@ namespace VS_QuickNavigation
 
 			mRunningDocumentTable = new RunningDocumentTable();
 			mRunningDocumentTableCookie = mRunningDocumentTable.Advise(this);
+
+			mTrackProjectDocuments = Common.Instance.GetServiceAs<SVsTrackProjectDocuments, IVsTrackProjectDocuments2>();
+			if (mTrackProjectDocuments != null)
+			{
+				mTrackProjectDocuments.AdviseTrackProjectDocumentsEvents(this, out mTrackProjectDocumentsCookie);
+			}
 
 			mTimer = new System.Timers.Timer(300f);
 			mTimer.AutoReset = false;
@@ -181,6 +190,12 @@ namespace VS_QuickNavigation
 			{
 				mRunningDocumentTable.Unadvise(mRunningDocumentTableCookie);
 				mRunningDocumentTableCookie = 0;
+			}
+
+			if (mTrackProjectDocuments != null && mTrackProjectDocumentsCookie != 0)
+			{
+				mTrackProjectDocuments.UnadviseTrackProjectDocumentsEvents(mTrackProjectDocumentsCookie);
+				mTrackProjectDocumentsCookie = 0;
 			}
 		}
 
@@ -333,6 +348,145 @@ namespace VS_QuickNavigation
 			}
 
 			OnFilesChanged?.Invoke();
+			return VSConstants.S_OK;
+		}
+		#endregion
+
+		#region IVsTrackProjectDocumentsEvents2
+		void RemoveTrackedFiles(string[] filePaths)
+		{
+			if (filePaths == null || filePaths.Length == 0)
+			{
+				return;
+			}
+
+			lock (mFilesLock)
+			{
+				foreach (string path in filePaths)
+				{
+					if (!string.IsNullOrEmpty(path))
+					{
+						mFiles.Remove(path);
+					}
+				}
+			}
+		}
+
+		void RemoveTrackedDirectories(string[] dirPaths)
+		{
+			if (dirPaths == null || dirPaths.Length == 0)
+			{
+				return;
+			}
+
+			lock (mFilesLock)
+			{
+				List<string> toRemove = new List<string>();
+				foreach (string dir in dirPaths)
+				{
+					if (string.IsNullOrEmpty(dir))
+					{
+						continue;
+					}
+
+					string prefix = dir.EndsWith("\\") || dir.EndsWith("/") ? dir : dir + Path.DirectorySeparatorChar;
+					foreach (string key in mFiles.Keys)
+					{
+						if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+						{
+							toRemove.Add(key);
+						}
+					}
+				}
+
+				foreach (string key in toRemove)
+				{
+					mFiles.Remove(key);
+				}
+			}
+		}
+
+		void NotifyProjectDocumentsChanged()
+		{
+			if (mSolutionLoaded)
+			{
+				mNeedRefresh = true;
+				TriggeringRefreshFileList();
+			}
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryAddFiles(IVsProject pProject, int cFiles, string[] rgpszMkDocuments, VSQUERYADDFILEFLAGS[] rgFlags, VSQUERYADDFILERESULTS[] pSummaryResult, VSQUERYADDFILERESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterAddFilesEx(int cProjects, int cFiles, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgpszMkDocuments, VSADDFILEFLAGS[] rgFlags)
+		{
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterAddDirectoriesEx(int cProjects, int cDirectories, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgpszMkDocuments, VSADDDIRECTORYFLAGS[] rgFlags)
+		{
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterRemoveFiles(int cProjects, int cFiles, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgpszMkDocuments, VSREMOVEFILEFLAGS[] rgFlags)
+		{
+			RemoveTrackedFiles(rgpszMkDocuments);
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterRemoveDirectories(int cProjects, int cDirectories, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgpszMkDocuments, VSREMOVEDIRECTORYFLAGS[] rgFlags)
+		{
+			RemoveTrackedDirectories(rgpszMkDocuments);
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryRenameFiles(IVsProject pProject, int cFiles, string[] rgszMkOldNames, string[] rgszMkNewNames, VSQUERYRENAMEFILEFLAGS[] rgFlags, VSQUERYRENAMEFILERESULTS[] pSummaryResult, VSQUERYRENAMEFILERESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterRenameFiles(int cProjects, int cFiles, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgszMkOldNames, string[] rgszMkNewNames, VSRENAMEFILEFLAGS[] rgFlags)
+		{
+			RemoveTrackedFiles(rgszMkOldNames);
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryRenameDirectories(IVsProject pProject, int cDirs, string[] rgszMkOldNames, string[] rgszMkNewNames, VSQUERYRENAMEDIRECTORYFLAGS[] rgFlags, VSQUERYRENAMEDIRECTORYRESULTS[] pSummaryResult, VSQUERYRENAMEDIRECTORYRESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterRenameDirectories(int cProjects, int cDirs, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgszMkOldNames, string[] rgszMkNewNames, VSRENAMEDIRECTORYFLAGS[] rgFlags)
+		{
+			RemoveTrackedDirectories(rgszMkOldNames);
+			NotifyProjectDocumentsChanged();
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryAddDirectories(IVsProject pProject, int cDirectories, string[] rgpszMkDocuments, VSQUERYADDDIRECTORYFLAGS[] rgFlags, VSQUERYADDDIRECTORYRESULTS[] pSummaryResult, VSQUERYADDDIRECTORYRESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryRemoveFiles(IVsProject pProject, int cFiles, string[] rgpszMkDocuments, VSQUERYREMOVEFILEFLAGS[] rgFlags, VSQUERYREMOVEFILERESULTS[] pSummaryResult, VSQUERYREMOVEFILERESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnQueryRemoveDirectories(IVsProject pProject, int cDirectories, string[] rgpszMkDocuments, VSQUERYREMOVEDIRECTORYFLAGS[] rgFlags, VSQUERYREMOVEDIRECTORYRESULTS[] pSummaryResult, VSQUERYREMOVEDIRECTORYRESULTS[] rgResults)
+		{
+			return VSConstants.S_OK;
+		}
+
+		int IVsTrackProjectDocumentsEvents2.OnAfterSccStatusChanged(int cProjects, int cFiles, IVsProject[] rgpProjects, int[] rgFirstIndices, string[] rgpszMkDocuments, uint[] rgdwSccStatus)
+		{
 			return VSConstants.S_OK;
 		}
 		#endregion
