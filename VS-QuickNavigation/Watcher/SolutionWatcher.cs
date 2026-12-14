@@ -1092,8 +1092,39 @@ namespace VS_QuickNavigation
 		{
 			get
 			{
-				return 7;
+				return 8;
 			}
+		}
+
+		static void WriteStringArray(BinaryWriter writer, string[] values)
+		{
+			if (values == null || values.Length == 0)
+			{
+				writer.Write((int)0);
+				return;
+			}
+
+			writer.Write(values.Length);
+			for (int i = 0; i < values.Length; ++i)
+			{
+				writer.Write(values[i] ?? string.Empty);
+			}
+		}
+
+		static string[] ReadStringArray(BinaryReader reader)
+		{
+			int count = reader.ReadInt32();
+			if (count <= 0)
+			{
+				return null;
+			}
+
+			string[] values = new string[count];
+			for (int i = 0; i < count; ++i)
+			{
+				values[i] = reader.ReadString();
+			}
+			return values;
 		}
 
 		void WriteSymbolDatabase(string dbPath, List<FileData> filesSnapshot)
@@ -1103,9 +1134,10 @@ namespace VS_QuickNavigation
 				return;
 			}
 
+			string tempPath = dbPath + ".tmp";
 			try
 			{
-				using (BinaryWriter writer = new BinaryWriter(File.Open(dbPath, FileMode.Create, FileAccess.Write, FileShare.None)))
+				using (BinaryWriter writer = new BinaryWriter(File.Open(tempPath, FileMode.Create, FileAccess.Write, FileShare.None)))
 				{
 					writer.Write(DatabaseHeader);
 					writer.Write(DatabaseVersion);
@@ -1128,6 +1160,10 @@ namespace VS_QuickNavigation
 								writer.Write(symbol.Scope ?? string.Empty);
 								writer.Write(symbol.Parameters ?? string.Empty);
 								writer.Write(symbol.TypeRef ?? string.Empty);
+								writer.Write(symbol.Access ?? string.Empty);
+								WriteStringArray(writer, symbol.Inherits);
+								WriteStringArray(writer, symbol.Templates);
+								WriteStringArray(writer, symbol.Specializations);
 							}
 						}
 						else
@@ -1136,10 +1172,20 @@ namespace VS_QuickNavigation
 						}
 					}
 				}
+
+				if (File.Exists(dbPath))
+				{
+					File.Delete(dbPath);
+				}
+				File.Move(tempPath, dbPath);
 			}
 			catch (Exception ex)
 			{
 				System.Diagnostics.Debug.WriteLine("WriteSymbolDatabase error: " + ex.Message);
+				if (File.Exists(tempPath))
+				{
+					try { File.Delete(tempPath); } catch (Exception) { }
+				}
 			}
 		}
 
@@ -1168,7 +1214,7 @@ namespace VS_QuickNavigation
 						FileData fileData = GetFileDataByPath(sFilePath);
 						DateTime oLastSymbolsGeneration = DateTime.FromBinary(reader.ReadInt64());
 						int iSymbolCount = reader.ReadInt32();
-						List<SymbolData> symbols = new List<SymbolData>(iSymbolCount);
+						List<SymbolData> symbols = fileData != null ? new List<SymbolData>(iSymbolCount) : null;
 						for (int i = 0; i < iSymbolCount; ++i)
 						{
 							ESymbolType eType = (ESymbolType)reader.ReadInt32();
@@ -1181,6 +1227,11 @@ namespace VS_QuickNavigation
 							sParameters = string.IsNullOrEmpty(sParameters) ? null : sParameters;
 							string sTypeRef = reader.ReadString();
 							sTypeRef = string.IsNullOrEmpty(sTypeRef) ? null : sTypeRef;
+							string sAccess = reader.ReadString();
+							sAccess = string.IsNullOrEmpty(sAccess) ? null : sAccess;
+							string[] sInherits = ReadStringArray(reader);
+							string[] sTemplates = ReadStringArray(reader);
+							string[] sSpecializations = ReadStringArray(reader);
 							if (null != fileData) // ignore invalid file
 							{
 								SymbolData newSymbol = new SymbolData(sSymbol, iStartLine, eType);
@@ -1188,6 +1239,10 @@ namespace VS_QuickNavigation
 								newSymbol.Scope = sScope;
 								newSymbol.Parameters = sParameters;
 								newSymbol.TypeRef = sTypeRef;
+								newSymbol.Access = sAccess;
+								newSymbol.Inherits = sInherits;
+								newSymbol.Templates = sTemplates;
+								newSymbol.Specializations = sSpecializations;
 								symbols.Add(newSymbol);
 							}
 						}
