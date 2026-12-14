@@ -38,6 +38,72 @@ namespace VS_QuickNavigation
 		public EnvDTE80.DTE2 DTE2 { get; set; }
 		public IVsShell Shell { get; set; }
 		public IVsSolution Solution { get; set; }
+		public IVsStatusbar StatusBar { get; set; }
+
+		private uint mStatusBarCookie;
+		private bool mStatusBarAnimating;
+
+		public void SetStatusBarProgress(string label, uint completed, uint total, bool animate = true)
+		{
+			RunOnStatusBarUIThread(() =>
+			{
+				IVsStatusbar sbar = StatusBar;
+				if (sbar == null)
+				{
+					return;
+				}
+
+				sbar.Progress(ref mStatusBarCookie, 1, label ?? string.Empty, completed, total);
+				if (animate && !mStatusBarAnimating)
+				{
+					object icon = (short)Constants.SBAI_General;
+					sbar.Animation(1, ref icon);
+					mStatusBarAnimating = true;
+				}
+			});
+		}
+
+		public void ClearStatusBarProgress()
+		{
+			RunOnStatusBarUIThread(() =>
+			{
+				IVsStatusbar sbar = StatusBar;
+				if (sbar == null)
+				{
+					return;
+				}
+
+				if (mStatusBarAnimating)
+				{
+					object icon = (short)Constants.SBAI_General;
+					sbar.Animation(0, ref icon);
+					mStatusBarAnimating = false;
+				}
+				if (mStatusBarCookie != 0)
+				{
+					sbar.Progress(ref mStatusBarCookie, 0, string.Empty, 0, 0);
+					mStatusBarCookie = 0;
+				}
+			});
+		}
+
+		private static void RunOnStatusBarUIThread(Action action)
+		{
+			if (ThreadHelper.CheckAccess())
+			{
+				try { action(); } catch (Exception) { }
+				return;
+			}
+
+			var dispatcher = System.Windows.Application.Current?.Dispatcher;
+			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+			{
+				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+				{
+					try { action(); } catch (Exception) { }
+				}));
+			}
+		}
 
 		public async Task<R> GetServiceAsyncAs<T, R>() where R : class
 		{

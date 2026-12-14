@@ -200,33 +200,9 @@ namespace VS_QuickNavigation.Utils
 			return GeneratorFromFiles(CommonUtils.ToArray<string>(filePath), null, null, highPriority: true);
 		}
 
-		static void UpdateStatusBar(Action<EnvDTE.StatusBar> action)
-		{
-			var dispatcher = System.Windows.Application.Current?.Dispatcher;
-			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
-			{
-				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
-				{
-					try
-					{
-						EnvDTE.StatusBar sbar = Common.Instance.DTE2?.StatusBar;
-						if (sbar != null)
-						{
-							action(sbar);
-						}
-					}
-					catch (Exception) { }
-				}));
-			}
-		}
-
 		static public IEnumerable<SymbolData> GeneratorFromFilesWithProgress(IEnumerable<string> filePaths, CancellationTokenSource oCancellationToken)
 		{
-			UpdateStatusBar(sbar =>
-			{
-				sbar.Progress(true, "QuickNavigation Scan solution ...", 0, 1);
-				sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-			});
+			Common.Instance.SetStatusBarProgress("QuickNavigation Scan solution ...", 0, 1);
 
 			try
 			{
@@ -236,9 +212,9 @@ namespace VS_QuickNavigation.Utils
 					if (iCurrent == 1 || iCurrent == iCount || oSW.ElapsedMilliseconds > 250)
 					{
 						oSW.Restart();
-						int current = iCurrent;
-						int count = iCount;
-						UpdateStatusBar(sbar => sbar.Progress(true, "QuickNavigation Scan solution " + current + "/" + count, current, count));
+						uint current = (uint)Math.Max(0, iCurrent);
+						uint count = (uint)Math.Max(1, iCount);
+						Common.Instance.SetStatusBarProgress("QuickNavigation Scan solution " + iCurrent + "/" + iCount, current, count);
 					}
 				}, oCancellationToken);
 
@@ -246,11 +222,7 @@ namespace VS_QuickNavigation.Utils
 			}
 			finally
 			{
-				UpdateStatusBar(sbar =>
-				{
-					sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-					sbar.Progress(false);
-				});
+				Common.Instance.ClearStatusBarProgress();
 			}
 		}
 

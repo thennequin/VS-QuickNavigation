@@ -608,9 +608,7 @@ namespace VS_QuickNavigation
 				mSolutionLoaded = IsSolutionFullyLoaded();
 			}
 
-			EnvDTE.StatusBar sbar = Common.Instance.DTE2.StatusBar;
-			sbar.Progress(true, "QuickNavigation Discovering solution files list ...", 0, 1);
-			sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
+			Common.Instance.SetStatusBarProgress("QuickNavigation Discovering solution files list ...", 0, 1);
 
 			try
 			{
@@ -640,12 +638,7 @@ namespace VS_QuickNavigation
 			}
 			finally
 			{
-				try
-				{
-					sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-					sbar.Progress(false);
-				}
-				catch (Exception) { }
+				Common.Instance.ClearStatusBarProgress();
 			}
 		}
 
@@ -1281,26 +1274,6 @@ namespace VS_QuickNavigation
 			}
 		}
 
-		static void UpdateStatusBar(Action<EnvDTE.StatusBar> action)
-		{
-			var dispatcher = System.Windows.Application.Current?.Dispatcher;
-			if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
-			{
-				dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
-				{
-					try
-					{
-						EnvDTE.StatusBar sbar = Common.Instance.DTE2?.StatusBar;
-						if (sbar != null)
-						{
-							action(sbar);
-						}
-					}
-					catch (Exception) { }
-				}));
-			}
-		}
-
 		public void RefreshSymbolDatabase()
 		{
 			if (mDisposed)
@@ -1402,11 +1375,7 @@ namespace VS_QuickNavigation
 						return;
 					}
 
-					UpdateStatusBar(sbar =>
-					{
-						sbar.Progress(true, "Sorting symbols", 0, 1);
-						sbar.Animate(true, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-					});
+					Common.Instance.SetStatusBarProgress("Sorting symbols", 0, 1);
 
 					try
 					{
@@ -1438,11 +1407,7 @@ namespace VS_QuickNavigation
 					}
 					finally
 					{
-						UpdateStatusBar(sbar =>
-						{
-							sbar.Animate(false, EnvDTE.vsStatusAnimation.vsStatusAnimationGeneral);
-							sbar.Progress(false);
-						});
+						Common.Instance.ClearStatusBarProgress();
 					}
 				}
 				finally

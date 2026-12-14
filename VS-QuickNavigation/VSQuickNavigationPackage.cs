@@ -31,7 +31,6 @@ namespace VS_QuickNavigation
 	/// </para>
 	/// </remarks>
 	[PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-	
 	[InstalledProductRegistration("#1110", "#1112", Vs_QuickNavigationVersion.Version, IconResourceID = 1400)] // Info on this package for Help/About
 	[Guid(VSQuickNavigationPackage.PackageGuidString)]
 	[SuppressMessage("StyleCop.CSharp.DocumentationRules", "SA1650:ElementDocumentationMustBeSpelledCorrectly", Justification = "pkgdef, VS and vsixmanifest are valid VS terms")]
@@ -69,6 +68,7 @@ namespace VS_QuickNavigation
 			var dte2 = await Common.Instance.GetServiceAsyncAs<SDTE, EnvDTE80.DTE2>();
 			var shell = await Common.Instance.GetServiceAsyncAs<SVsShell, IVsShell>();
 			var solution = await Common.Instance.GetServiceAsyncAs<SVsSolution, IVsSolution2>();
+			var statusBar = await Common.Instance.GetServiceAsyncAs<SVsStatusbar, IVsStatusbar>();
 
 			Utils.CTagsGenerator.CTagsTask.CreateInstance();
 
@@ -78,6 +78,7 @@ namespace VS_QuickNavigation
 			Common.Instance.DTE2 = dte2;
 			Common.Instance.Shell = shell;
 			Common.Instance.Solution = solution;
+			Common.Instance.StatusBar = statusBar;
 			Common.Instance.Settings = new Settings();
 
 			Common.Instance.Settings.LoadSettingsFromStorage();
